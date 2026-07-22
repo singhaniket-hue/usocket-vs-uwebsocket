@@ -1,0 +1,1663 @@
+{
+ "day": 4,
+ "title": "Day 4 — uWebSockets Server and Bridge",
+ "subtitle": "uWebSockets & the production bridge",
+ "targetMinutes": 90,
+ "wpm": 130,
+ "totalSeconds": 2577.38,
+ "segments": [
+  {
+   "kind": "slide",
+   "slideNumber": 1,
+   "slideTitle": "Day 4 of 7 · Part 2 · 90 minutes",
+   "cueSeconds": null,
+   "cues": [
+    "Open on the cover and connect explicitly to the end of Day 3."
+   ],
+   "paragraphs": [
+    {
+     "text": "Welcome back. In the first three sessions we took one low-level outbound client apart until every callback, buffer, timer, and close path made sense. Today we put that client into its real habitat. We are going to build the whole mental model around it: a uWebSockets server accepting a Client, a DownstreamClient dialing a Pod, and a bridge coordinating the two conversations.",
+     "pauseAfter": false,
+     "id": "d4-seg01-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 62,
+     "durationSeconds": 28.62,
+     "startSeconds": 0.0
+    },
+    {
+     "text": "The crucial shift is this: stop picturing one connection passing through a middle box. Picture two independent WebSockets that happen to be paired by application code. Once that picture is solid, the route configuration, user data, readiness message, and lifetime guards all become much easier to reason about.",
+     "pauseAfter": false,
+     "id": "d4-seg01-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 48,
+     "durationSeconds": 22.15,
+     "startSeconds": 28.62
+    }
+   ],
+   "id": "d4-seg01",
+   "slideImage": "slides/day4/slide-01.png",
+   "startSeconds": 0.0,
+   "durationSeconds": 50.77
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 2,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here is the course transition. Days 1 through 3 taught protocol vocabulary, framing, the client handshake, and the robust edges. Day 4 adds the server-facing half and the bridge. The new question is no longer only, ‘does this WebSocket client work?’ It is, ‘does a two-leg system preserve meaning and lifecycle across both connections?’",
+     "pauseAfter": false,
+     "id": "d4-seg02-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 54,
+     "durationSeconds": 24.92,
+     "startSeconds": 50.77
+    },
+    {
+     "text": "Keep the four words on this slide in mind: accept, dial, relay, coordinate. uWebSockets accepts the upstream connection. DownstreamClient dials the Pod. The two callbacks relay messages. And the bridge coordinates readiness, errors, closing, and deletion.",
+     "pauseAfter": false,
+     "id": "d4-seg02-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 36,
+     "durationSeconds": 16.62,
+     "startSeconds": 75.69
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a set of connected responsibilities. Start with Accept: uWS::App accepts the Client-facing WebSocket.. Then consider Dial: DownstreamClient opens a separate Pod-facing WebSocket..",
+     "pauseAfter": false,
+     "id": "d4-seg02-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 1
+     },
+     "words": 31,
+     "durationSeconds": 14.31,
+     "startSeconds": 92.31
+    },
+    {
+     "text": "Start with Relay: Callbacks preserve payload and opcode in both directions.. Then consider Coordinate: Readiness, pressure, and termination cross the boundary deliberately..",
+     "pauseAfter": false,
+     "id": "d4-seg02-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 22,
+     "durationSeconds": 10.15,
+     "startSeconds": 106.62
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg02-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 116.77
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg02-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 144.0
+    },
+    {
+     "text": "Take thirty seconds and explain ‘From one client to one complete system’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg02-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 83,
+     "durationSeconds": 38.31,
+     "startSeconds": 169.38
+    }
+   ],
+   "id": "d4-seg02",
+   "slideImage": "slides/day4/slide-02.png",
+   "startSeconds": 50.77,
+   "durationSeconds": 156.92
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 3,
+   "slideTitle": "Two WebSocket legs, one bridge, one event loop",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section one: architecture. Before we read a line of route code, we need a precise topology. This prevents the most common mistake in proxy discussions—speaking about ‘the connection’ when there are actually two.",
+     "pauseAfter": false,
+     "id": "d4-seg03-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 33,
+     "durationSeconds": 15.23,
+     "startSeconds": 207.69
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with Architecture: Two WebSocket legs, one bridge, one event loop.",
+     "pauseAfter": false,
+     "id": "d4-seg03-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 23,
+     "durationSeconds": 10.62,
+     "startSeconds": 222.92
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg03-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 233.54
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg03-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 260.77
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Architecture’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg03-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 77,
+     "durationSeconds": 35.54,
+     "startSeconds": 286.15
+    }
+   ],
+   "id": "d4-seg03",
+   "slideImage": "slides/day4/slide-03.png",
+   "startSeconds": 207.69,
+   "durationSeconds": 114.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 4,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Read this left to right. The diagnostic Client connects to the Bridge on port 9001. The Bridge is a server on that leg. Separately, the Bridge becomes a client and connects to the Pod on port 9100. That gives us two TCP handshakes and two WebSocket Upgrade handshakes.",
+     "pauseAfter": false,
+     "id": "d4-seg04-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 48,
+     "durationSeconds": 22.15,
+     "startSeconds": 321.69
+    },
+    {
+     "text": "The bridge binds its outbound source to its own configured address. That detail matters in a multi-interface IPv6 deployment and later lets our packet captures prove which process created each flow. When BRIDGE_READY reaches the Client, both Upgrade handshakes have completed.",
+     "pauseAfter": false,
+     "id": "d4-seg04-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 343.85
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a causal sequence. Start with Client: Raw diagnostic WebSocket client. Then consider Bridge :9001: uWebSockets server leg.",
+     "pauseAfter": false,
+     "id": "d4-seg04-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 26,
+     "durationSeconds": 12.0,
+     "startSeconds": 362.77
+    },
+    {
+     "text": "Start with Bridge → :9100: uSockets client leg. Then consider Pod: uWebSockets server.",
+     "pauseAfter": false,
+     "id": "d4-seg04-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 1
+     },
+     "words": 13,
+     "durationSeconds": 6.0,
+     "startSeconds": 374.77
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg04-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 380.77
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg04-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 408.0
+    },
+    {
+     "text": "Take thirty seconds and explain ‘The fixed three-process topology’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg04-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 80,
+     "durationSeconds": 36.92,
+     "startSeconds": 433.38
+    }
+   ],
+   "id": "d4-seg04",
+   "slideImage": "slides/day4/slide-04.png",
+   "startSeconds": 321.69,
+   "durationSeconds": 148.62
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 5,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Each box owns a different piece of state. The Client owns its raw socket and test mode. The client-facing uWebSockets object owns BridgeData. BridgeData points to the matching Pod client and shares the lifetime guards used by callbacks. DownstreamClient owns its socket context, buffers, timer, and callbacks.",
+     "pauseAfter": false,
+     "id": "d4-seg05-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 47,
+     "durationSeconds": 21.69,
+     "startSeconds": 470.31
+    },
+    {
+     "text": "This division is not bureaucracy. It tells us which state is guaranteed to exist inside each callback. It also shows why a raw ws pointer captured by a later callback needs an alive guard: the client-facing connection can disappear before the Pod callback runs.",
+     "pauseAfter": false,
+     "id": "d4-seg05-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 44,
+     "durationSeconds": 20.31,
+     "startSeconds": 492.0
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a set of connected responsibilities. Start with Client process: Test mode, local bind, raw frame reader. Then consider Client WebSocket: BridgeData in uWebSockets user storage.",
+     "pauseAfter": false,
+     "id": "d4-seg05-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 512.31
+    },
+    {
+     "text": "Start with BridgeData: Pod pointer, ids, guards, pressure stats. Then consider DownstreamClient: Context, socket, queues, heartbeat, close state.",
+     "pauseAfter": false,
+     "id": "d4-seg05-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 18,
+     "durationSeconds": 8.31,
+     "startSeconds": 528.0
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg05-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 536.31
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg05-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 563.54
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Who owns what?’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg05-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 79,
+     "durationSeconds": 36.46,
+     "startSeconds": 588.92
+    }
+   ],
+   "id": "d4-seg05",
+   "slideImage": "slides/day4/slide-05.png",
+   "startSeconds": 470.31,
+   "durationSeconds": 155.07
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 6,
+   "slideTitle": "Policy fields plus event callbacks",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section two: the uWebSockets server API. The route initializer is compact, but it defines almost the entire behavioral contract for the client-facing leg.",
+     "pauseAfter": false,
+     "id": "d4-seg06-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 23,
+     "durationSeconds": 10.62,
+     "startSeconds": 625.38
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with The server route: Policy fields plus event callbacks.",
+     "pauseAfter": false,
+     "id": "d4-seg06-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 22,
+     "durationSeconds": 10.15,
+     "startSeconds": 636.0
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg06-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 646.15
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg06-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 673.38
+    },
+    {
+     "text": "Take thirty seconds and explain ‘The server route’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg06-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 79,
+     "durationSeconds": 36.46,
+     "startSeconds": 698.77
+    }
+   ],
+   "id": "d4-seg06",
+   "slideImage": "slides/day4/slide-06.png",
+   "startSeconds": 625.38,
+   "durationSeconds": 109.85
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 7,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Start at the top. compression is disabled for this evaluation. maxPayloadLength limits inbound frames. idleTimeout and automatic pings form the liveness policy. maxBackpressure and closeOnBackpressureLimit define the output pressure policy. Then come the callbacks.",
+     "pauseAfter": false,
+     "id": "d4-seg07-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 735.23
+    },
+    {
+     "text": "Notice how readable the aggregate is: configuration and reactions are adjacent. But do not confuse them. maxBackpressure is enforced inside uWebSockets. message is our application callback. The dropped and drain callbacks report the result of the library’s queue behavior; they do not create that behavior.",
+     "pauseAfter": false,
+     "id": "d4-seg07-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 45,
+     "durationSeconds": 20.77,
+     "startSeconds": 750.92
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a code path. Start with Code line 1: app.ws<BridgeData>(\"/termination\", {. Then consider Code line 2: .compression = uWS::DISABLED,. Next Code line 3: .maxPayloadLength = 1024 * 1024,. After that Code line 4: .idleTimeout = clientIdleTimeout,. Finally Code line 5: .maxBackpressure = maxBackpressure,. In parallel Reading cue: Policy.",
+     "pauseAfter": false,
+     "id": "d4-seg07-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 1
+     },
+     "words": 56,
+     "durationSeconds": 25.85,
+     "startSeconds": 771.69
+    },
+    {
+     "text": "Start with Reading cue: • payload limit. Then consider Reading cue: • liveness. Next Reading cue: • pressure. After that Reading cue: Events. Finally Reading cue: • open/message.",
+     "pauseAfter": false,
+     "id": "d4-seg07-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 28,
+     "durationSeconds": 12.92,
+     "startSeconds": 797.54
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg07-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 810.46
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg07-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 837.69
+    },
+    {
+     "text": "Take thirty seconds and explain ‘app.ws — the route contract’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg07-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 81,
+     "durationSeconds": 37.38,
+     "startSeconds": 863.08
+    }
+   ],
+   "id": "d4-seg07",
+   "slideImage": "slides/day4/slide-07.png",
+   "startSeconds": 735.23,
+   "durationSeconds": 165.23
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 8,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "This table is the fastest way to orient yourself in the route. Open creates the paired downstream connection. Message relays a frame. Dropped and drain expose pressure transitions. Ping and pong give observability for control frames. Close removes the active client and decides how to terminate the Pod leg.",
+     "pauseAfter": false,
+     "id": "d4-seg08-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 49,
+     "durationSeconds": 22.62,
+     "startSeconds": 900.46
+    },
+    {
+     "text": "Every callback runs on the event-loop thread. That is why none of them waits for the downstream connection, sleeps, or blocks on a mutex. They update state, initiate an operation, log evidence, and return.",
+     "pauseAfter": false,
+     "id": "d4-seg08-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 923.08
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a decision matrix. Start with open: Event: Upgrade complete; Bridge responsibility: Create and connect Pod client. Then consider message: Event: Data frame; Bridge responsibility: Relay payload + opcode. Next dropped / drain: Event: Queue limit / recovery; Bridge responsibility: Count and log pressure.",
+     "pauseAfter": false,
+     "id": "d4-seg08-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 938.77
+    },
+    {
+     "text": "Start with ping / pong: Event: Control frame; Bridge responsibility: Observe liveness traffic. Then consider close: Event: WebSocket or transport end; Bridge responsibility: Propagate and clean up.",
+     "pauseAfter": false,
+     "id": "d4-seg08-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 27,
+     "durationSeconds": 12.46,
+     "startSeconds": 962.77
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg08-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 975.23
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg08-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1002.46
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Callback map’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg08-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 36.0,
+     "startSeconds": 1027.85
+    }
+   ],
+   "id": "d4-seg08",
+   "slideImage": "slides/day4/slide-08.png",
+   "startSeconds": 900.46,
+   "durationSeconds": 163.39
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 9,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "BridgeData is constructed for each accepted WebSocket. That makes the state naturally connection-scoped. ws->getUserData gives the callback its own id, Pod pointer, shared guards, and counters without searching a global map.",
+     "pauseAfter": false,
+     "id": "d4-seg09-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 31,
+     "durationSeconds": 14.31,
+     "startSeconds": 1063.85
+    },
+    {
+     "text": "The subtle members are the guards. alive answers, ‘may a deferred Pod callback still touch this ws?’ podClosed answers, ‘has a teardown path already claimed the Pod leg?’ podDeleteScheduled answers, ‘has deletion already been queued?’ Three small pieces of state prevent double close, use-after-free, and double delete.",
+     "pauseAfter": false,
+     "id": "d4-seg09-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 47,
+     "durationSeconds": 21.69,
+     "startSeconds": 1078.15
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a operational checklist. Start with Checkpoint 1: id — correlate logs across callbacks. Then consider Checkpoint 2: pod — paired outbound DownstreamClient. Next Checkpoint 3: alive — may Pod callbacks still touch ws?.",
+     "pauseAfter": false,
+     "id": "d4-seg09-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 1
+     },
+     "words": 42,
+     "durationSeconds": 19.38,
+     "startSeconds": 1099.85
+    },
+    {
+     "text": "Start with Checkpoint 4: podClosed — has teardown already claimed the Pod leg?. Then consider Checkpoint 5: podDeleteScheduled — schedule deletion once. Next Checkpoint 6: PressureStats — attempts, drops, drains, peak buffering.",
+     "pauseAfter": false,
+     "id": "d4-seg09-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 2
+     },
+     "words": 32,
+     "durationSeconds": 14.77,
+     "startSeconds": 1119.23
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg09-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 1134.0
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg09-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1161.23
+    },
+    {
+     "text": "Take thirty seconds and explain ‘BridgeData — state follows the socket’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg09-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 82,
+     "durationSeconds": 37.85,
+     "startSeconds": 1186.62
+    }
+   ],
+   "id": "d4-seg09",
+   "slideImage": "slides/day4/slide-09.png",
+   "startSeconds": 1063.85,
+   "durationSeconds": 160.61
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 10,
+   "slideTitle": "Open, signal readiness, relay, and clean up",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section three: bridging. We will trace the happy path first—open the Pod leg, announce readiness, and relay data—then look at the lifetime rules that make it safe.",
+     "pauseAfter": false,
+     "id": "d4-seg10-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 27,
+     "durationSeconds": 12.46,
+     "startSeconds": 1224.46
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with Bridging: Open, signal readiness, relay, and clean up.",
+     "pauseAfter": false,
+     "id": "d4-seg10-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 22,
+     "durationSeconds": 10.15,
+     "startSeconds": 1236.92
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg10-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 1247.08
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg10-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1274.31
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Bridging’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg10-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 77,
+     "durationSeconds": 35.54,
+     "startSeconds": 1299.69
+    }
+   ],
+   "id": "d4-seg10",
+   "slideImage": "slides/day4/slide-10.png",
+   "startSeconds": 1224.46,
+   "durationSeconds": 110.77
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 11,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "The Client’s Upgrade completes first, so uWebSockets calls onClientOpen. That callback creates DownstreamClient and calls connect. Later, its own HTTP Upgrade receives 101 and the downstream on_open callback runs. Only there does the bridge send BRIDGE_READY upstream.",
+     "pauseAfter": false,
+     "id": "d4-seg11-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 37,
+     "durationSeconds": 17.08,
+     "startSeconds": 1335.23
+    },
+    {
+     "text": "That application message is a small but important contract. It tells the diagnostic Client that sending application traffic is now meaningful. Without it, the bridge would need a defined queue or rejection policy for messages arriving during the second handshake.",
+     "pauseAfter": false,
+     "id": "d4-seg11-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 40,
+     "durationSeconds": 18.46,
+     "startSeconds": 1352.31
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a causal sequence. Start with Client Upgrade: uWS open fires. Then consider Create Pod client: Register callbacks.",
+     "pauseAfter": false,
+     "id": "d4-seg11-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 1
+     },
+     "words": 26,
+     "durationSeconds": 12.0,
+     "startSeconds": 1370.77
+    },
+    {
+     "text": "Start with Pod Upgrade: Downstream on_open fires. Then consider BRIDGE_READY: Client may send.",
+     "pauseAfter": false,
+     "id": "d4-seg11-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 2
+     },
+     "words": 13,
+     "durationSeconds": 6.0,
+     "startSeconds": 1382.77
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg11-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 1388.77
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg11-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1416.0
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Readiness is a two-handshake promise’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg11-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 81,
+     "durationSeconds": 37.38,
+     "startSeconds": 1441.38
+    }
+   ],
+   "id": "d4-seg11",
+   "slideImage": "slides/day4/slide-11.png",
+   "startSeconds": 1335.23,
+   "durationSeconds": 143.54
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 12,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "The constructor receives the Pod endpoint, the path, the raw loop, and the Bridge address to bind as the outbound source. Then the code installs callbacks before calling connect. That ordering ensures no early open or error event is missed.",
+     "pauseAfter": false,
+     "id": "d4-seg12-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 40,
+     "durationSeconds": 18.46,
+     "startSeconds": 1478.77
+    },
+    {
+     "text": "Inside on_open, the alive flag is checked before the captured ws pointer is used. If the Client disconnected while the Pod handshake was in flight, the callback simply returns. If it is still alive, BRIDGE_READY is sent and POD_OPEN is logged.",
+     "pauseAfter": false,
+     "id": "d4-seg12-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 1497.23
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a code path. Start with Code line 1: auto *pod = new DownstreamClient(. Then consider Code line 2: podHost, podPort, \"/termination\", rawLoop, bridgeHost);. Next Code line 3: data->pod = pod;. After that Code line 4: pod->on_open([ws, alive, id] {. Finally Code line 5: if (!alive->load(std::memory_order_relaxed)) return;. In parallel Reading cue: Order matters.",
+     "pauseAfter": false,
+     "id": "d4-seg12-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d4-doc-20"
+     },
+     "words": 61,
+     "durationSeconds": 28.15,
+     "startSeconds": 1516.15
+    },
+    {
+     "text": "Start with Reading cue: 1. Create. Then consider Reading cue: 2. Store. Next Reading cue: 3. Register callbacks. After that Reading cue: 4. Connect. Finally Reading cue: 5. Announce readiness only after Pod open.",
+     "pauseAfter": false,
+     "id": "d4-seg12-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 1544.31
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg12-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 1560.0
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg12-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1587.23
+    },
+    {
+     "text": "Take thirty seconds and explain ‘onClientOpen — create the paired client’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg12-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 82,
+     "durationSeconds": 37.85,
+     "startSeconds": 1612.62
+    }
+   ],
+   "id": "d4-seg12",
+   "slideImage": "slides/day4/slide-12.png",
+   "startSeconds": 1478.77,
+   "durationSeconds": 171.69
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 13,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "The two message paths should feel like mirror images. From Client to Pod, uWebSockets gives us a string_view and opcode, and DownstreamClient builds the correctly masked client frame. From Pod to Client, the low-level client parses the server frame and uWebSockets serializes the outgoing server frame.",
+     "pauseAfter": false,
+     "id": "d4-seg13-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 46,
+     "durationSeconds": 21.23,
+     "startSeconds": 1650.46
+    },
+    {
+     "text": "The bridge preserves opcode. That means text remains text and binary remains binary. The send result on the client-facing side is recorded because uWebSockets may accept immediately, queue under backpressure, or drop at the configured limit.",
+     "pauseAfter": false,
+     "id": "d4-seg13-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 36,
+     "durationSeconds": 16.62,
+     "startSeconds": 1671.69
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a side-by-side decision. Start with Client → Pod: onClientMessage; ; Guard Pod state; Check application queue limit; DownstreamClient::send(message, opcode).",
+     "pauseAfter": false,
+     "id": "d4-seg13-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 1
+     },
+     "words": 28,
+     "durationSeconds": 12.92,
+     "startSeconds": 1688.31
+    },
+    {
+     "text": "Start with Pod → Client: Downstream on_message; ; Check alive guard; ws->send(message, opcode, false); Record SendStatus + buffered amount.",
+     "pauseAfter": false,
+     "id": "d4-seg13-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 2
+     },
+     "words": 19,
+     "durationSeconds": 8.77,
+     "startSeconds": 1701.23
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg13-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 1710.0
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg13-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1737.23
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Relay in both directions’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg13-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 80,
+     "durationSeconds": 36.92,
+     "startSeconds": 1762.62
+    }
+   ],
+   "id": "d4-seg13",
+   "slideImage": "slides/day4/slide-13.png",
+   "startSeconds": 1650.46,
+   "durationSeconds": 149.08
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 14,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Deletion is intentionally deferred to a later loop turn. Imagine deleting DownstreamClient directly from its on_close callback. The destructor calls force_close, and the current callback may still be returning through code that belongs to the object. Deferral lets the current stack unwind first.",
+     "pauseAfter": false,
+     "id": "d4-seg14-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 43,
+     "durationSeconds": 19.85,
+     "startSeconds": 1799.54
+    },
+    {
+     "text": "The atomic exchange on podDeleteScheduled makes the operation idempotent. Close and error can race conceptually through overlapping paths even on one event loop; only the first path schedules deletion. Treat this pattern as part of the object’s ownership contract, not as cleanup decoration.",
+     "pauseAfter": false,
+     "id": "d4-seg14-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 43,
+     "durationSeconds": 19.85,
+     "startSeconds": 1819.38
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a operational checklist. Start with Checkpoint 1: Never delete an object from inside a callback that is executing on that object unless the API guarantees it.. Then consider Checkpoint 2: uWS::Loop::get()->defer(...) schedules work after the current callback stack unwinds..",
+     "pauseAfter": false,
+     "id": "d4-seg14-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d4-doc-05"
+     },
+     "words": 48,
+     "durationSeconds": 22.15,
+     "startSeconds": 1839.23
+    },
+    {
+     "text": "Start with Checkpoint 3: podDeleteScheduled.exchange(true) makes scheduling exactly-once.. Then consider Checkpoint 4: After a potentially synchronous close, return before touching ws or its user data again..",
+     "pauseAfter": false,
+     "id": "d4-seg14-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 26,
+     "durationSeconds": 12.0,
+     "startSeconds": 1861.38
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg14-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 1873.38
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg14-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1900.62
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Deferred deletion is a lifecycle tool’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg14-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 82,
+     "durationSeconds": 37.85,
+     "startSeconds": 1926.0
+    }
+   ],
+   "id": "d4-seg14",
+   "slideImage": "slides/day4/slide-14.png",
+   "startSeconds": 1799.54,
+   "durationSeconds": 164.31
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 15,
+   "slideTitle": "Build, run, and reconstruct the happy path",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section four is hands-on. We will build once, run three processes, and reconstruct readiness from the logs. The purpose is not merely to see ‘it works’; it is to prove the ordering implied by the architecture.",
+     "pauseAfter": false,
+     "id": "d4-seg15-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 36,
+     "durationSeconds": 16.62,
+     "startSeconds": 1963.85
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with Guided lab: Build, run, and reconstruct the happy path.",
+     "pauseAfter": false,
+     "id": "d4-seg15-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 23,
+     "durationSeconds": 10.62,
+     "startSeconds": 1980.46
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg15-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 1991.08
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg15-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 2018.31
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Guided lab’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg15-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 36.0,
+     "startSeconds": 2043.69
+    }
+   ],
+   "id": "d4-seg15",
+   "slideImage": "slides/day4/slide-15.png",
+   "startSeconds": 1963.85,
+   "durationSeconds": 115.84
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 16,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Start the Pod first, because the Bridge may begin accepting Clients immediately after it listens. Start the Bridge second, then the diagnostic Client. The client’s graceful mode waits for BRIDGE_READY, performs its action, and completes a normal close.",
+     "pauseAfter": false,
+     "id": "d4-seg16-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 38,
+     "durationSeconds": 17.54,
+     "startSeconds": 2079.69
+    },
+    {
+     "text": "If you are using the fixed IPv6 lab, keep the compiled defaults. On a loopback machine you may override host and ports. What matters is that all three logs carry the same case label and that you do not mix artifacts from different runs.",
+     "pauseAfter": false,
+     "id": "d4-seg16-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 44,
+     "durationSeconds": 20.31,
+     "startSeconds": 2097.23
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a code path. Start with Code line 1: # build. Then consider Code line 2: bash build.sh && cd build. Next Code line 3: # terminal 1 — Pod. After that Code line 4: ./termination_server 2>&1 | tee day4_pod.log. Finally Code line 5: # terminal 2 — Bridge. In parallel Reading cue: Start order.",
+     "pauseAfter": false,
+     "id": "d4-seg16-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d4-doc-23"
+     },
+     "words": 63,
+     "durationSeconds": 29.08,
+     "startSeconds": 2117.54
+    },
+    {
+     "text": "Start with Reading cue: 1. Pod LISTENING. Then consider Reading cue: 2. Bridge LISTENING. Next Reading cue: 3. Client connects. After that Reading cue: 4. POD_OPEN. Finally Reading cue: 5. BRIDGE_READY.",
+     "pauseAfter": false,
+     "id": "d4-seg16-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 31,
+     "durationSeconds": 14.31,
+     "startSeconds": 2146.62
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg16-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 2160.92
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg16-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 2188.15
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Three terminals, one session’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg16-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 80,
+     "durationSeconds": 36.92,
+     "startSeconds": 2213.54
+    }
+   ],
+   "id": "d4-seg16",
+   "slideImage": "slides/day4/slide-16.png",
+   "startSeconds": 2079.69,
+   "durationSeconds": 170.77
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 17,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Use the logs like a distributed trace. First locate the Client’s TCP_CONNECTED. Then the Bridge’s CLIENT_OPEN. Then the Bridge’s POD_OPEN and the Pod’s OPEN. BRIDGE_READY should appear only after the downstream open. Finally, match the close records.",
+     "pauseAfter": false,
+     "id": "d4-seg17-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 37,
+     "durationSeconds": 17.08,
+     "startSeconds": 2250.46
+    },
+    {
+     "text": "Do not demand identical wall-clock timestamps across hosts unless clocks are synchronized. Instead, use causal order inside each process plus packet evidence when needed. Today the logs are enough for the happy path; Day 6 shows how packet captures arbitrate ambiguity.",
+     "pauseAfter": false,
+     "id": "d4-seg17-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 2267.54
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a causal sequence. Start with Client: TCP_CONNECTED. Then consider Bridge: CLIENT_OPEN. Next Pod leg: POD_OPEN / OPEN.",
+     "pauseAfter": false,
+     "id": "d4-seg17-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 26,
+     "durationSeconds": 12.0,
+     "startSeconds": 2286.46
+    },
+    {
+     "text": "Start with Ready: BRIDGE_READY. Then consider Close: 1000 on both legs.",
+     "pauseAfter": false,
+     "id": "d4-seg17-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 11,
+     "durationSeconds": 5.08,
+     "startSeconds": 2298.46
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg17-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 2303.54
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg17-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 2330.77
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Reconstruct the happy-path timeline’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg17-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 80,
+     "durationSeconds": 36.92,
+     "startSeconds": 2356.15
+    }
+   ],
+   "id": "d4-seg17",
+   "slideImage": "slides/day4/slide-17.png",
+   "startSeconds": 2250.46,
+   "durationSeconds": 142.62
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 18,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Pause the room here. Ask pairs to answer the four questions from their own logs, not from memory. The important answer is that there are two successful Upgrades before readiness and two close exchanges at the end.",
+     "pauseAfter": false,
+     "id": "d4-seg18-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 37,
+     "durationSeconds": 17.08,
+     "startSeconds": 2393.08
+    },
+    {
+     "text": "If a group cannot find POD_OPEN, have them check endpoint configuration, address-family matching, and Pod startup order. If they see CLIENT_OPEN but never BRIDGE_READY, that is evidence that only the first leg completed.",
+     "pauseAfter": false,
+     "id": "d4-seg18-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 33,
+     "durationSeconds": 15.23,
+     "startSeconds": 2410.15
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a operational checklist. Start with Checkpoint 1: How many TCP connections exist after BRIDGE_READY?. Then consider Checkpoint 2: Which log proves the Pod Upgrade completed?. Next Checkpoint 3: Which object owns the client-facing per-connection state?.",
+     "pauseAfter": false,
+     "id": "d4-seg18-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 1
+     },
+     "words": 44,
+     "durationSeconds": 20.31,
+     "startSeconds": 2425.38
+    },
+    {
+     "text": "Start with Checkpoint 4: Why is the Pod delete deferred?. Then consider Checkpoint 5: Which message carries the application-level readiness contract?.",
+     "pauseAfter": false,
+     "id": "d4-seg18-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 2
+     },
+     "words": 21,
+     "durationSeconds": 9.69,
+     "startSeconds": 2445.69
+    },
+    {
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs.",
+     "pauseAfter": false,
+     "id": "d4-seg18-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 27.23,
+     "startSeconds": 2455.38
+    },
+    {
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract.",
+     "pauseAfter": false,
+     "id": "d4-seg18-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 2482.62
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Lab checkpoint’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d4-seg18-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 36.0,
+     "startSeconds": 2508.0
+    }
+   ],
+   "id": "d4-seg18",
+   "slideImage": "slides/day4/slide-18.png",
+   "startSeconds": 2393.08,
+   "durationSeconds": 150.92
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 19,
+   "slideTitle": "Next: graceful Close, FIN, RST, SIGTERM, SIGKILL, and propagation policy.",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "We started with one client class and ended with a two-leg architecture you can trace. You can identify the server route, the per-connection state, the outbound client, the readiness boundary, and the safe deletion pattern.",
+     "pauseAfter": false,
+     "id": "d4-seg19-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 35,
+     "durationSeconds": 16.15,
+     "startSeconds": 2544.0
+    },
+    {
+     "text": "Next time we deliberately break the happy path. We will distinguish WebSocket Close from TCP FIN and RST, compare SIGTERM with SIGKILL, and decide what the Bridge should propagate when either leg ends.",
+     "pauseAfter": false,
+     "id": "d4-seg19-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 33,
+     "durationSeconds": 15.23,
+     "startSeconds": 2560.15
+    }
+   ],
+   "id": "d4-seg19",
+   "slideImage": "slides/day4/slide-19.png",
+   "startSeconds": 2544.0,
+   "durationSeconds": 33.38
+  }
+ ]
+}

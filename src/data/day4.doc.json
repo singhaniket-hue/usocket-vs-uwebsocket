@@ -1,0 +1,849 @@
+{
+ "day": 4,
+ "title": "",
+ "sections": [
+  {
+   "id": "d4-doc-intro",
+   "level": 1,
+   "heading": "Introduction",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "BUILDING RELIABLE WEBSOCKET SYSTEMS\nDay 4 — The uWebSockets Server API & Bridge\nFrom one outbound client to a complete Client → Bridge → Pod system\nReading notes to accompany the lecture"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 4 of 7 · Part 2: uWebSockets & the production bridge · 90-minute session"
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-01",
+   "level": 1,
+   "heading": "How to use these notes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Days 1–3 explained the protocol and read downstream_client.hpp end to end. Day 4 changes altitude. We keep that low-level client, place it behind a uWebSockets server route, and study the bridge as a system: two independent WebSocket legs, one event loop, explicit ownership, bidirectional relay, and observable readiness."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "TODAY’S OUTCOME\nBy the end of the session you can trace a connection from app.ws route registration, through the client-facing open callback, into DownstreamClient::connect(), and back to the BRIDGE_READY signal without confusing the two sockets or their lifetimes."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-02",
+   "level": 2,
+   "heading": "Learning objectives",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Explain the Client → Bridge → Pod topology as two separate WebSocket connections."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Read the uWS::App::ws behavior object and predict which callback handles each event."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Use per-socket user data to keep connection-specific state without a global lookup table."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Trace message and close propagation in both directions while preserving opcode and close intent."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Build and operate the three binaries using the repository runbook and structured logs."
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-03",
+   "level": 1,
+   "heading": "Contents",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1. 1. From a client class to a two-leg system"
+    },
+    {
+     "kind": "paragraph",
+     "text": "2. 2. Registering a uWebSockets route"
+    },
+    {
+     "kind": "paragraph",
+     "text": "3. 3. Per-connection state with BridgeData"
+    },
+    {
+     "kind": "paragraph",
+     "text": "4. 4. Opening the Pod leg"
+    },
+    {
+     "kind": "paragraph",
+     "text": "5. 5. Relaying messages without changing their meaning"
+    },
+    {
+     "kind": "paragraph",
+     "text": "6. 6. Closing and deleting safely"
+    },
+    {
+     "kind": "paragraph",
+     "text": "7. 7. Guided lab: build, start, and trace readiness"
+    },
+    {
+     "kind": "paragraph",
+     "text": "8. 8. Review questions"
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-04",
+   "level": 1,
+   "heading": "1. From a client class to a two-leg system",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The bridge accepts an upstream WebSocket from the diagnostic Client and creates a second, outbound WebSocket to the Pod. Those are different TCP connections, with different handshakes, buffers, callbacks, and failure modes. The bridge is not forwarding the original socket; it is terminating one protocol conversation and starting another."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Leg",
+       "Bridge role",
+       "Implementation",
+       "Default endpoint"
+      ],
+      [
+       "Client-facing",
+       "WebSocket server",
+       "uWS::App / WebSocketBehavior",
+       "Bridge IPv6 : 9001"
+      ],
+      [
+       "Pod-facing",
+       "WebSocket client",
+       "DownstreamClient on uSockets",
+       "Pod IPv6 : 9100"
+      ]
+     ]
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "MENTAL MODEL\nEvery event belongs to a leg. Before reading a callback, ask: which socket fired, who owns the bytes now, and what should happen on the other leg?"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "The topology also explains why the bridge shares the raw uSockets loop with DownstreamClient. The inbound uWebSockets route and the outbound low-level client progress on the same event-loop thread, so forwarding can remain callback-driven and lock-free. It also means callback bodies must stay short and must never block."
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-05",
+   "level": 1,
+   "heading": "2. Registering a uWebSockets route",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "uWS::App app creates the application. app.ws<BridgeData>(\"/termination\", behavior) registers a WebSocket route and states both policy and callbacks in one aggregate. listen() binds the host and port; run() enters the event loop."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Route skeleton from termination_chain_bridge.cpp"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "uWS::App app;\napp.ws<BridgeData>(\"/termination\", {\n    .compression = uWS::DISABLED,\n    .maxPayloadLength = 1024 * 1024,\n    .idleTimeout = config.clientIdleTimeoutSeconds,\n    .maxBackpressure = config.maxBackpressure,\n    .closeOnBackpressureLimit = config.closeOnBackpressure,\n    .sendPingsAutomatically = config.clientSendPingsAutomatically,\n    .open = [config, rawLoop](auto *ws) { onClientOpen(ws, config, rawLoop); },\n    .message = [config](auto *ws, std::string_view msg, uWS::OpCode op) {\n        onClientMessage(ws, msg, op, config);\n    },\n    .dropped = [](auto *ws, std::string_view msg, uWS::OpCode op) {\n        onClientDropped(ws, msg, op);\n    },\n    .drain = [](auto *ws) { onClientDrain(ws); },\n    .close = [](auto *ws, int code, std::string_view reason) {\n        onClientClose(ws, code, reason);\n    },\n});"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Policy fields are evaluated by uWebSockets; callback fields are application code."
+    },
+    {
+     "kind": "paragraph",
+     "text": "maxPayloadLength protects input; maxBackpressure and closeOnBackpressureLimit govern output."
+    },
+    {
+     "kind": "paragraph",
+     "text": "idleTimeout and sendPingsAutomatically form the client-facing liveness policy."
+    },
+    {
+     "kind": "paragraph",
+     "text": "open, message, dropped, drain, ping, pong, and close are all event-loop callbacks."
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-06",
+   "level": 1,
+   "heading": "3. Per-connection state with BridgeData",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The template argument BridgeData tells uWebSockets to reserve user data for each accepted connection. ws->getUserData() returns that connection's state. This is where the bridge keeps its numeric id, the Pod-facing client pointer, shared lifetime guards, deletion state, and pressure counters."
+    },
+    {
+     "kind": "paragraph",
+     "text": "id makes logs from three processes and many connections correlatable."
+    },
+    {
+     "kind": "paragraph",
+     "text": "pod identifies the outbound connection paired with this inbound socket."
+    },
+    {
+     "kind": "paragraph",
+     "text": "alive prevents a deferred Pod callback from touching a destroyed client-facing WebSocket."
+    },
+    {
+     "kind": "paragraph",
+     "text": "podClosed and podDeleteScheduled make overlapping teardown paths idempotent."
+    },
+    {
+     "kind": "paragraph",
+     "text": "PressureStats turns a qualitative symptom into counters and peak-buffer evidence."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "LIFETIME RULE\nA callback that can run later must not retain an unguarded raw pointer to an object that another callback may destroy. The shared atomic flags are the bridge's cross-callback safety contract."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-07",
+   "level": 1,
+   "heading": "4. Opening the Pod leg",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "onClientOpen assigns the connection id, stores the client socket in activeClients, creates DownstreamClient with the same raw loop, configures its callbacks, and finally calls connect(). BRIDGE_READY is deliberately sent only from the downstream on_open callback. The upstream handshake being complete does not imply that the Pod leg is ready."
+    },
+    {
+     "kind": "paragraph",
+     "text": "The readiness boundary"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "auto *pod = new DownstreamClient(\n    config.podHost, config.podPort, \"/termination\", rawLoop, config.host);\ndata->pod = pod;\n\npod->on_open([ws, alive, id] {\n    if (!alive->load(std::memory_order_relaxed)) return;\n    ws->send(\"BRIDGE_READY\", uWS::OpCode::TEXT);\n    std::cout << \"[bridge conn \" << id << \"] POD_OPEN\\n\";\n});\npod->connect();"
+      ]
+     ]
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "WHY READINESS MATTERS\nIf the Client sends application traffic before the Pod connection opens, the bridge must queue, reject, or explicitly delay it. This lab chooses an explicit readiness message so the diagnostic client waits."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-08",
+   "level": 1,
+   "heading": "5. Relaying messages without changing their meaning",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The message path is symmetrical. Client messages arrive in the uWebSockets message callback and are sent through DownstreamClient. Pod messages arrive in DownstreamClient::on_message and are sent through ws->send. Both paths carry the original uWS::OpCode, so text remains text and binary remains binary."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Direction",
+       "Entry callback",
+       "Exit API",
+       "Guard"
+      ],
+      [
+       "Client → Pod",
+       "onClientMessage",
+       "data->pod->send(message, opcode)",
+       "Pod exists and is not closed"
+      ],
+      [
+       "Pod → Client",
+       "pod->on_message",
+       "ws->send(message, opcode, false)",
+       "Client-facing alive flag"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "The third argument false on ws->send disables compression for that call. The returned SendStatus is evidence: SUCCESS means immediate acceptance, BACKPRESSURE means queued, and DROPPED means the configured limit rejected the send. Day 7 turns those values into a policy discussion."
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-09",
+   "level": 1,
+   "heading": "6. Closing and deleting safely",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A bridge close is a coordination problem. If the Client ends gracefully, onClientClose asks the Pod client to send the same close code and reason. If the Client disappears abnormally as code 1006, it uses force_close on the Pod leg. In the other direction, normal Pod codes 1000 and 1001 become ws->end; abnormal Pod loss becomes ws->close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Deletion is deferred with uWS::Loop::get()->defer([pod] { delete pod; }). Deferring avoids deleting an object while its own callback stack is still executing. The podDeleteScheduled atomic guarantees the delete is scheduled at most once even when error and close paths overlap."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "CALLBACK SAFETY\nAfter a call that may synchronously close a WebSocket, assume the WebSocket and its user data may already be invalid. Return immediately unless the API contract proves otherwise."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-10",
+   "level": 1,
+   "heading": "7. Guided lab: build, start, and trace readiness",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Three-terminal smoke test"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "# Build once in uwebsocket_api_evaluation\nbash build.sh\ncd build\n\n# Pod terminal\n./termination_server 2>&1 | tee day4_pod.log\n\n# Bridge terminal (start after Pod)\n./termination_chain_bridge 2>&1 | tee day4_bridge.log\n\n# Client terminal\n./termination_client --mode graceful --case day4_smoke \\\n  2>&1 | tee day4_client.log"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Confirm Pod LISTENING before the Bridge dials it."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Confirm Bridge LISTENING and inspect both configured endpoints."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Find CLIENT_OPEN, POD_OPEN, BRIDGE_READY, message relay, and both close records."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Verify the logged local source endpoint matches the requested bind policy."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "LAB CHECKPOINT\nExplain why CLIENT_OPEN must appear before POD_OPEN, and why BRIDGE_READY must appear after POD_OPEN. If you cannot explain that ordering, redraw the two handshakes."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-11",
+   "level": 1,
+   "heading": "8. Review questions",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "How many TCP connections exist after BRIDGE_READY? Name all four socket endpoints."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Which route fields are policy, and which fields are callbacks?"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Why is BridgeData per connection instead of a single global object?"
+    },
+    {
+     "kind": "paragraph",
+     "text": "What could happen if the Pod object were deleted directly inside its on_close callback?"
+    },
+    {
+     "kind": "paragraph",
+     "text": "What observable would you add before supporting many concurrent Client connections?"
+    },
+    {
+     "kind": "paragraph",
+     "text": "All code and expected outcomes in these continuation sessions are tied to the local uwebsocket_api_evaluation project: termination_server.cpp, termination_chain_bridge.cpp, termination_client.cpp, downstream_client.hpp, docs/RUNBOOK.md, and the shutdown_evaluation reports."
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-12",
+   "level": 1,
+   "heading": "Detailed lecture walkthrough & practice",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "This companion section expands the visual deck into a repeatable reasoning method. Use it after the lecture to rehearse the sequence, decision boundary, and evidence on each content slide."
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-13",
+   "level": 2,
+   "heading": "From one client to one complete system",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with Accept: uWS::App accepts the Client-facing WebSocket.. Then consider Dial: DownstreamClient opens a separate Pod-facing WebSocket.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Relay: Callbacks preserve payload and opcode in both directions.. Then consider Coordinate: Readiness, pressure, and termination cross the boundary deliberately.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain from one client to one complete system as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-14",
+   "level": 2,
+   "heading": "The fixed three-process topology",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Client: Raw diagnostic WebSocket client. Then consider Bridge :9001: uWebSockets server leg."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Bridge → :9100: uSockets client leg. Then consider Pod: uWebSockets server."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain the fixed three-process topology as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-15",
+   "level": 2,
+   "heading": "Who owns what?",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with Client process: Test mode, local bind, raw frame reader. Then consider Client WebSocket: BridgeData in uWebSockets user storage."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with BridgeData: Pod pointer, ids, guards, pressure stats. Then consider DownstreamClient: Context, socket, queues, heartbeat, close state."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain who owns what? as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-16",
+   "level": 2,
+   "heading": "app.ws — the route contract",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: app.ws<BridgeData>(\"/termination\", {. Then consider Code line 2: .compression = uWS::DISABLED,. Next Code line 3: .maxPayloadLength = 1024 * 1024,. After that Code line 4: .idleTimeout = clientIdleTimeout,. Finally Code line 5: .maxBackpressure = maxBackpressure,. In parallel Reading cue: Policy."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: • payload limit. Then consider Reading cue: • liveness. Next Reading cue: • pressure. After that Reading cue: Events. Finally Reading cue: • open/message."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain app.ws — the route contract as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-17",
+   "level": 2,
+   "heading": "Callback map",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with open: Event: Upgrade complete; Bridge responsibility: Create and connect Pod client. Then consider message: Event: Data frame; Bridge responsibility: Relay payload + opcode. Next dropped / drain: Event: Queue limit / recovery; Bridge responsibility: Count and log pressure."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with ping / pong: Event: Control frame; Bridge responsibility: Observe liveness traffic. Then consider close: Event: WebSocket or transport end; Bridge responsibility: Propagate and clean up."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain callback map as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-18",
+   "level": 2,
+   "heading": "BridgeData — state follows the socket",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: id — correlate logs across callbacks. Then consider Checkpoint 2: pod — paired outbound DownstreamClient. Next Checkpoint 3: alive — may Pod callbacks still touch ws?."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 4: podClosed — has teardown already claimed the Pod leg?. Then consider Checkpoint 5: podDeleteScheduled — schedule deletion once. Next Checkpoint 6: PressureStats — attempts, drops, drains, peak buffering."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain bridgedata — state follows the socket as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-19",
+   "level": 2,
+   "heading": "Readiness is a two-handshake promise",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Client Upgrade: uWS open fires. Then consider Create Pod client: Register callbacks."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Pod Upgrade: Downstream on_open fires. Then consider BRIDGE_READY: Client may send."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain readiness is a two-handshake promise as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-20",
+   "level": 2,
+   "heading": "onClientOpen — create the paired client",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: auto *pod = new DownstreamClient(. Then consider Code line 2: podHost, podPort, \"/termination\", rawLoop, bridgeHost);. Next Code line 3: data->pod = pod;. After that Code line 4: pod->on_open([ws, alive, id] {. Finally Code line 5: if (!alive->load(std::memory_order_relaxed)) return;. In parallel Reading cue: Order matters."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: 1. Create. Then consider Reading cue: 2. Store. Next Reading cue: 3. Register callbacks. After that Reading cue: 4. Connect. Finally Reading cue: 5. Announce readiness only after Pod open."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain onclientopen — create the paired client as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-21",
+   "level": 2,
+   "heading": "Relay in both directions",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with Client → Pod: onClientMessage; ; Guard Pod state; Check application queue limit; DownstreamClient::send(message, opcode)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Pod → Client: Downstream on_message; ; Check alive guard; ws->send(message, opcode, false); Record SendStatus + buffered amount."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain relay in both directions as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-22",
+   "level": 2,
+   "heading": "Deferred deletion is a lifecycle tool",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: Never delete an object from inside a callback that is executing on that object unless the API guarantees it.. Then consider Checkpoint 2: uWS::Loop::get()->defer(...) schedules work after the current callback stack unwinds.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 3: podDeleteScheduled.exchange(true) makes scheduling exactly-once.. Then consider Checkpoint 4: After a potentially synchronous close, return before touching ws or its user data again.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain deferred deletion is a lifecycle tool as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-23",
+   "level": 2,
+   "heading": "Three terminals, one session",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: # build. Then consider Code line 2: bash build.sh && cd build. Next Code line 3: # terminal 1 — Pod. After that Code line 4: ./termination_server 2>&1 | tee day4_pod.log. Finally Code line 5: # terminal 2 — Bridge. In parallel Reading cue: Start order."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: 1. Pod LISTENING. Then consider Reading cue: 2. Bridge LISTENING. Next Reading cue: 3. Client connects. After that Reading cue: 4. POD_OPEN. Finally Reading cue: 5. BRIDGE_READY."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain three terminals, one session as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-24",
+   "level": 2,
+   "heading": "Reconstruct the happy-path timeline",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Client: TCP_CONNECTED. Then consider Bridge: CLIENT_OPEN. Next Pod leg: POD_OPEN / OPEN."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Ready: BRIDGE_READY. Then consider Close: 1000 on both legs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain reconstruct the happy-path timeline as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-25",
+   "level": 2,
+   "heading": "Lab checkpoint",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: How many TCP connections exist after BRIDGE_READY?. Then consider Checkpoint 2: Which log proves the Pod Upgrade completed?. Next Checkpoint 3: Which object owns the client-facing per-connection state?."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 4: Why is the Pod delete deferred?. Then consider Checkpoint 5: Which message carries the application-level readiness contract?."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Keep the two-leg ownership model visible while reading this material. For every operation, identify the socket that raised the event, the object that owns the state, and the callback that may run next. Then ask whether a later callback could outlive a captured pointer. This habit exposes readiness races, double-deletion paths, and accidental use-after-free before they become intermittent bugs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A useful verification exercise is to mark the earliest log that proves the Client leg is ready, then the earliest log that proves the Pod leg is ready. They are different promises. If an application message appears between them, the system needs an explicit queue, rejection, or readiness rule; timing luck is not a contract."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain lab checkpoint as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4-doc-26",
+   "level": 1,
+   "heading": "Session recap",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A WebSocket bridge terminates two connections; it does not pass one socket through."
+    },
+    {
+     "kind": "paragraph",
+     "text": "uWS::App::ws combines route policy with event callbacks."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Per-connection user data and guarded deferred deletion make callback lifetimes explicit."
+    },
+    {
+     "kind": "paragraph",
+     "text": "BRIDGE_READY is an application-level promise that both handshakes have completed."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Structured logs let us reconstruct the cross-process timeline before opening a packet trace."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "NEXT STEP\nDay 5 uses this topology to compare graceful WebSocket Close, bare TCP FIN, TCP RST, SIGTERM, and SIGKILL—and to define exactly what the bridge should propagate across the other leg."
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

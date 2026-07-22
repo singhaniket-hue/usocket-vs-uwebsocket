@@ -1,0 +1,666 @@
+{
+ "day": 1,
+ "title": "BUILDING RELIABLE WEBSOCKET SYSTEMS",
+ "sections": [
+  {
+   "id": "d1-doc-intro",
+   "level": 1,
+   "heading": "Introduction",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "BUILDING RELIABLE WEBSOCKET SYSTEMS"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 1 — Foundations"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Networks, TCP, HTTP, WebSocket & the Event Loop"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Reading notes to accompany the lecture"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 1 of 7 · Part 1: uSockets & the low-level client · 90-minute session"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Part 1 — Days 1–3 (uSockets & the client)   ·   Part 2 — Days 4–7 (uWebSockets & the bridge)"
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-01",
+   "level": 1,
+   "heading": "How to use these notes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "These notes are the companion reading for Day 1 of the course. In the lecture we walk through the ideas together with slides; here you get the same ideas written down carefully, with the exact definitions, so you can revisit anything at your own pace afterwards."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 1 deliberately contains no code from our library yet. Before a single line of downstream_client.hpp will make sense, you need a solid picture of four things: how two programs talk across a network, what HTTP is, what a WebSocket is and why it exists, and what an \"event loop\" is. Everything today is building that picture."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Throughout, you will see coloured boxes. Blue boxes are precise definitions worth memorising. Green boxes — “how this shows up in our client” — connect an idea to the actual file you will study on Days 2 and 3, so the foundations never feel abstract. Amber and red boxes are helpful notes and common traps."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Our end goal (Days 2–3) is to read every line of a real, production-style file called downstream_client.hpp: an outbound WebSocket client written directly on the uSockets C library. “Downstream” because it dials out to a backend service and acts as a bridge/proxy in front of it. Keep that destination in mind — today is the map that gets us there."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Contents"
+    },
+    {
+     "kind": "paragraph",
+     "text": "1.  The big picture: what are we actually building?"
+    },
+    {
+     "kind": "paragraph",
+     "text": "2.  How two programs talk across a network"
+    },
+    {
+     "kind": "paragraph",
+     "text": "3.  HTTP: the web’s request-and-response protocol"
+    },
+    {
+     "kind": "paragraph",
+     "text": "4.  WebSocket: one persistent, two-way channel"
+    },
+    {
+     "kind": "paragraph",
+     "text": "5.  The event loop: one thread, many things at once"
+    },
+    {
+     "kind": "paragraph",
+     "text": "6.  The C++ tools our client leans on"
+    },
+    {
+     "kind": "paragraph",
+     "text": "7.  A first look at the map (where we are heading)"
+    },
+    {
+     "kind": "paragraph",
+     "text": "•  Glossary (Day 1)"
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-02",
+   "level": 1,
+   "heading": "1. The big picture: what are we actually building?",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Imagine you are writing a program that must hold a live, two-way conversation with another program somewhere else on the internet — for example a phone app that needs instant updates from a server, or, in our case, a bridge that sits in front of a backend and forwards messages back and forth in real time. You need a channel where either side can speak at any moment, the connection stays open for a long time, and messages arrive in order and intact."
+    },
+    {
+     "kind": "paragraph",
+     "text": "That channel is a WebSocket. Our library, downstream_client.hpp, is one end of that channel — the client end — built from very low-level parts. Most people use a big framework that hides all the details. We are doing the opposite: building it almost from scratch on top of a tiny, fast networking library called uSockets. That is exactly why it is worth studying — you get to see every gear turn."
+    },
+    {
+     "kind": "paragraph",
+     "text": "To understand those gears we go bottom-up. A WebSocket is not magic; it is a stack of simpler ideas layered on top of each other:"
+    },
+    {
+     "kind": "list-item",
+     "text": "At the very bottom, a network socket carrying a TCP byte stream — the raw pipe between two programs."
+    },
+    {
+     "kind": "list-item",
+     "text": "On top of that, HTTP — the familiar “request, then response” protocol of the web — which is used once to start the conversation."
+    },
+    {
+     "kind": "list-item",
+     "text": "A special HTTP request called an Upgrade that converts the pipe into a WebSocket: a long-lived, two-way channel."
+    },
+    {
+     "kind": "list-item",
+     "text": "And wrapping everything, an event loop: the single-threaded engine that lets one program juggle many connections without ever blocking."
+    },
+    {
+     "kind": "paragraph",
+     "text": "We will take these one at a time. By the end of Day 1 you will be able to read the class outline of our client and know roughly what every part is for."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-04",
+   "level": 2,
+   "heading": "2.1 Sockets, IP addresses and ports",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "When two programs on different machines want to exchange data, each one opens a socket. A socket is your program’s handle onto the network — you write bytes into it and read bytes out of it, a lot like a file. For two sockets to find each other, each end is named by two numbers: an IP address (which machine) and a port (which program on that machine)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Socket"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A software endpoint for network communication — an object your program reads bytes from and writes bytes to. A connected TCP socket is identified by the four-tuple (source IP, source port, destination IP, destination port)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Port"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A 16-bit number (0–65535) that identifies a specific program on a machine. Web servers commonly listen on port 80 (HTTP) or 443 (HTTPS/secure). Your client’s own port is usually picked automatically by the operating system."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 1 — A connection joins two sockets. Each is addressed by IP + port; bytes flow both ways."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Our client is constructed with exactly this information: DownstreamClient(host, port, path, loop, bind_ip). The host and port say who to connect to; bind_ip optionally pins which local network interface we go out from."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-05",
+   "level": 2,
+   "heading": "2.2 TCP: a reliable, ordered stream of bytes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The most common way to move data between sockets is TCP (Transmission Control Protocol). TCP’s job is to make an unreliable network look reliable. It guarantees that the bytes you send arrive in the same order, with nothing missing and nothing duplicated. If a packet is lost in transit, TCP quietly resends it. You get to pretend the network is a perfect pipe."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · TCP"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A connection-oriented transport protocol that delivers a reliable, in-order stream of bytes between two sockets. It handles retransmission, ordering, and flow control for you."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "TCP gives you a stream of bytes, not a stream of messages. If the other side sends “HELLO” then “WORLD”, TCP may hand them to you as “HELLOWORLD”, or “HEL” + “LOWORLD”, or any other split. TCP does not know where one message ends and the next begins — that is your job. Remember this sentence; it is the single most important reason the WebSocket framing rules (Day 2) exist, and the reason our client keeps a receive buffer and a loop called dispatch_frames()."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-06",
+   "level": 2,
+   "heading": "2.3 Establishing a connection: the 3-way handshake",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Before any real data flows, TCP performs a quick three-step greeting so both sides agree they are ready and synchronise their counters. It is called the 3-way handshake: the client sends SYN (“let’s synchronise”), the server replies SYN-ACK (“okay, and here is mine”), and the client answers ACK (“got it”). Only then is the connection established."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 2 — The TCP 3-way handshake. Three small messages, then the pipe is open."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "When you call connect() in our client, uSockets performs this handshake for you in the background. You do not see SYN/ACK packets; instead uSockets calls back into our code through cb_open once the connection is established. If the handshake fails (nobody listening, wrong address), it calls cb_connect_err instead. That is the async style we meet in section 4."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-07",
+   "level": 1,
+   "heading": "3. HTTP: the web’s request-and-response protocol",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Now that we can move bytes reliably, we need a language to speak over that pipe. On the web, that language is HTTP (HyperText Transfer Protocol). HTTP is beautifully simple: the client sends a request, the server sends back one response, and — classically — that exchange is finished. The client always speaks first; the server only ever answers."
+    },
+    {
+     "kind": "paragraph",
+     "text": "An HTTP request is just plain text lines ending in carriage-return + line-feed (written \\r\\n). A minimal request looks like this:"
+    },
+    {
+     "kind": "code",
+     "text": "GET /index.html HTTP/1.1\nHost: example.com"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The first line is the method (GET), the path (/index.html), and the version. The lines after it are headers — Name: value pairs of extra information. A blank line (\\r\\n\\r\\n) signals “headers finished”. The server answers in the same shape, starting with a status line:"
+    },
+    {
+     "kind": "code",
+     "text": "HTTP/1.1 200 OK\nContent-Type: text/html\n<html> ... </html>"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 3 — Plain HTTP: one request, one response. The server cannot speak unless first asked."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · HTTP"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A text-based request/response protocol running over TCP. The client sends a request (method, path, headers, optional body); the server returns a status line, headers, and an optional body. Header block ends at the first blank line (\\r\\n\\r\\n)."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-08",
+   "level": 2,
+   "heading": "3.1 The limitation: HTTP cannot push",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Because the server can only ever reply, plain HTTP is a poor fit for live data. If your app needs to know “did anything change?”, its only option is to ask again and again — a pattern called polling. Polling is wasteful (most answers are “nothing new”) and always slightly out of date (you only learn of a change on your next poll). Opening a fresh connection for every question is even worse."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 4 — Left: HTTP polling keeps asking. Right: a WebSocket lets the server push the moment it has news."
+    },
+    {
+     "kind": "paragraph",
+     "text": "What we really want is a connection that stays open and lets the server speak first whenever it likes. That is precisely what a WebSocket adds — and cleverly, it bootstraps itself using a single ordinary HTTP request."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-09",
+   "level": 1,
+   "heading": "4. WebSocket: one persistent, two-way channel",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A WebSocket is a long-lived connection over which either side may send a message at any time, in both directions at once. This property is called full-duplex (as opposed to HTTP’s half-duplex take-turns style). Crucially, a WebSocket does not replace HTTP at the start — it begins life as an HTTP request and then “upgrades” the very same TCP connection into a WebSocket."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · WebSocket"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A protocol (RFC 6455) providing a persistent, full-duplex, message-oriented channel between two endpoints over a single TCP connection. It is established by an HTTP “Upgrade” handshake and thereafter exchanges framed messages in either direction."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Full-duplex"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Both parties can transmit at the same time, independently. A phone call is full-duplex; a walkie-talkie (one talks, then the other) is half-duplex."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-10",
+   "level": 2,
+   "heading": "4.1 The Upgrade handshake",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "To turn an HTTP connection into a WebSocket, the client sends a normal-looking GET request that carries a few special headers asking to switch protocols. The two that matter most are Upgrade: websocket and Connection: Upgrade. The client also sends a Sec-WebSocket-Key and states Sec-WebSocket-Version: 13."
+    },
+    {
+     "kind": "code",
+     "text": "GET /path HTTP/1.1\nHost: backend.example.com:443\nUpgrade: websocket\nConnection: Upgrade\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\nSec-WebSocket-Version: 13"
+    },
+    {
+     "kind": "paragraph",
+     "text": "If the server agrees, it replies with the special status `101 Switching Protocols` and a matching Sec-WebSocket-Accept header. From that instant, both sides stop speaking HTTP on this connection and start speaking WebSocket — on the same TCP pipe, without reconnecting."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 5 — One HTTP request in, a 101 response back, and the pipe becomes a full-duplex WebSocket."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Our client builds this exact request in a method called upgrade_request(), and after the socket opens it writes that text out (in cb_open). It then reads the reply and waits for the two tell-tale signs of success — the status 101 and the blank-line \\r\\n\\r\\n that ends the headers — in a helper named check_101(). Only then does it consider the handshake done (hs_done_ = true) and begin exchanging WebSocket messages."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-11",
+   "level": 2,
+   "heading": "4.2 Why the key is Base64: encoding raw bytes as safe text",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The Sec-WebSocket-Key is just 16 random bytes. But an HTTP header is a line of text, and raw random bytes may contain characters that are illegal in a header — newlines, null bytes, control codes — which would corrupt the message. The fix is Base64: a scheme that re-expresses any bytes using only 64 always-safe characters (A–Z, a–z, 0–9, +, /), turning every 3 bytes into 4 characters, with = used as padding."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 6 — Base64 turns 16 unpredictable bytes into a short, header-safe string."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Base64"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A binary-to-text encoding that maps arbitrary bytes onto 64 printable characters, 3 input bytes → 4 output characters. Used whenever raw bytes must travel through a text-only channel (HTTP headers, email, URLs)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Our client generates the key at start-up. random_ws_key() fills 16 bytes with random values and passes them to b64_encode(), whose lookup table is literally the 64-character Base64 alphabet you see in Figure 6. The result becomes the Sec-WebSocket-Key header. (The same Base64 idea is why the whole handshake can travel as clean text.)"
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-12",
+   "level": 2,
+   "heading": "4.3 After the handshake: messages, not raw bytes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Once upgraded, the two sides no longer exchange loose bytes; they exchange frames. A frame is a small wrapper that says “here is a message of this many bytes, and it is text / binary / a ping / a close.” Framing is how WebSocket solves the “TCP has no message boundaries” problem we met in section 2.2. The full anatomy of a frame — and the surprising rule that the client must mask every frame it sends — is the heart of Day 2. For now, just hold this: a WebSocket message is a framed unit, and our client has functions to build frames (`make_ws_frame`) and to read them (`dispatch_frames`)."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-13",
+   "level": 1,
+   "heading": "5. The event loop: one thread, many things at once",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "We can now move bytes, speak HTTP, and upgrade to a WebSocket. One question remains: how does a program wait for network data without freezing? Reading from a socket is slow and unpredictable — the answer might arrive in a microsecond or in a minute. The way you handle that waiting is the single biggest design decision in any networking program."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-14",
+   "level": 2,
+   "heading": "5.1 Blocking vs non-blocking",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The naive approach is blocking: call read() and let your thread freeze until data shows up. Simple, but it means one thread can serve only one connection — to handle 10,000 clients you would need 10,000 frozen threads, which is hopelessly expensive. The alternative is non-blocking: never wait on any single socket; instead ask the operating system “which of my sockets are ready right now?” and only touch those."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Blocking call"
+    },
+    {
+     "kind": "paragraph",
+     "text": "An operation that suspends the calling thread until it can complete (e.g. a read that waits for data). One blocked thread can do nothing else meanwhile."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Non-blocking I/O"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Operations that return immediately — either doing the work now or reporting “not ready yet” — so a single thread can supervise many sockets and act only on the ones that are ready."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-15",
+   "level": 2,
+   "heading": "5.2 The event loop model",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Non-blocking I/O is organised by an event loop: a single thread that spins forever, asking the OS for the set of ready events, and for each one calling a callback — a function you registered in advance to handle that specific event. “Socket A has data” → run the on-data callback. “Socket B can accept more output” → run the on-writable callback. “A timer fired” → run the timer callback. Then it loops again. One thread, calm and busy, handling thousands of connections by never waiting on any one of them."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 7 — Blocking wastes a thread per client. The event loop supervises everything from one thread."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Event loop"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A single-threaded loop that repeatedly waits for I/O and timer events and dispatches each to a registered callback function. The core of asynchronous, non-blocking servers and clients (uSockets, libuv/Node.js, nginx all work this way)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Callback"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A function you hand to a library in advance, to be called later when a particular event occurs. You do not call it yourself; the event loop calls it for you “when the time comes.”"
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-16",
+   "level": 2,
+   "heading": "5.3 uSockets: the engine under our client",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "uSockets is a small, fast C library that implements exactly this event loop plus TCP sockets and timers. It is the foundation the popular uWebSockets server is built on — and the foundation our client is built on directly. Working with uSockets means: create a socket context, register your callbacks on it (on-open, on-data, on-writable, on-close, on-timeout, on-connect-error), start the loop, and thereafter react as uSockets calls your functions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is why our client is written the way it is. Inside connect() you will see it register a callback for every event: us_socket_context_on_open(… cb_open), …on_data(… cb_data), …on_writable(… cb_writable), …on_close, …on_timeout, …on_connect_error. Each cb_* is a small static function that finds ‘its’ client object and calls a normal method. The whole class is one big, organised set of responses to events — there is no place where we sit and ‘wait’."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Because everything runs on one event-loop thread, callbacks must never block and never take long. This constraint quietly explains many design choices we will meet later — for example why sending data that can’t go out immediately is buffered and finished later in the on-writable callback, rather than waited on."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-17",
+   "level": 1,
+   "heading": "6. The C++ tools our client leans on",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "You already know basic C++. This short section just names five features the client uses heavily, so they don’t surprise you during the code walkthrough. We go deep on the trickiest ones (especially thread_local) on Day 3; here is the orientation."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-18",
+   "level": 3,
+   "heading": "std::function — storing a callback",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "std::function<void(...)> is a variable that holds a function you can call later. Our client exposes hooks like on_open, on_message, on_close, on_error so your code can plug in behaviour. Internally these are std::function members (e.g. open_cb_, msg_cb_) that the client invokes when the matching event happens."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-19",
+   "level": 3,
+   "heading": "Lambdas — writing a function inline",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A lambda is an unnamed function written on the spot, often handed straight into a std::function. You will pass lambdas to the on_* setters, e.g. client.on_message([](auto data, auto op){ /* handle it */ });."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-20",
+   "level": 3,
+   "heading": "static callbacks + a “this” pointer",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A C library like uSockets cannot call a C++ member function directly — it only knows plain function pointers. So each cb_* in our client is a static function (a plain function). To get back to the right object, the client stashes a pointer to itself (this) in the socket’s user-data area and retrieves it at the top of every callback. This bridge between “C callbacks” and “C++ objects” is a pattern you will see repeated."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-21",
+   "level": 3,
+   "heading": "thread_local — one copy per thread",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A thread_local variable has a separate copy for each thread. Our client uses one as a tiny, safe hand-off during connection setup (the tl_pending_ pointer). Why that is necessary is a lovely subtlety we unpack fully on Day 3 — for now, just note the keyword and that it relates to the event-loop-thread model."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-22",
+   "level": 3,
+   "heading": "RAII — cleanup in the destructor",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "RAII (“Resource Acquisition Is Initialisation”) is the C++ habit of tying a resource’s lifetime to an object: acquire in the constructor, release in the destructor. Our client’s destructor calls force_close() so that if a client object is destroyed, its socket and timer are cleaned up automatically. No leaks, no dangling connections."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-23",
+   "level": 1,
+   "heading": "7. A first look at the map (where we are heading)",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "You are not expected to understand this yet — it is a preview. With Day 1’s vocabulary, the outline of DownstreamClient already reads like a table of contents for the rest of the course:"
+    },
+    {
+     "kind": "code",
+     "text": "class DownstreamClient {\n  // --- you plug in behaviour here (std::function callbacks) ---\n  on_open(...)  on_message(...)  on_close(...)  on_error(...)\n  connect();   // create socket context, register cb_*, start TCP + handshake\n  send(data, opcode);   // frame a message and write it out\n  close(code, reason);  // begin the graceful closing handshake\n  force_close();        // the hard kill switch (abortive TCP reset)\n  // --- internal machinery (Days 2 & 3) ---\n  upgrade_request();  check_101();     // the HTTP handshake  (Day 2)\n  make_ws_frame();    dispatch_frames();// build & parse frames (Day 2)\n  heartbeat / ping-pong state machine;  // keep-alive         (Day 3)\n  write_raw + out_buffer_;              // backpressure        (Day 3)\n};"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Every term in that outline is something you now have a picture for. On Day 2 we open the protocol — frames, opcodes, masking — and walk the handshake and message-passing code. On Day 3 we finish with the hard parts: the heartbeat, the graceful and abortive close paths, buffering when the network is slow, and that thread_local trick."
+    }
+   ]
+  },
+  {
+   "id": "d1-doc-24",
+   "level": 1,
+   "heading": "Glossary (Day 1)",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Socket — A program’s endpoint for network I/O; read/write bytes like a file."
+    },
+    {
+     "kind": "paragraph",
+     "text": "IP address — The number identifying a machine on the network."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Port — A number (0–65535) identifying a specific program on a machine."
+    },
+    {
+     "kind": "paragraph",
+     "text": "TCP — Reliable, ordered byte-stream transport between two sockets."
+    },
+    {
+     "kind": "paragraph",
+     "text": "3-way handshake — SYN → SYN-ACK → ACK; opens a TCP connection."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Byte stream — TCP’s output: ordered bytes with no message boundaries."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HTTP — Text request/response protocol over TCP; client asks, server answers."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Header — A `Name: value` line of metadata in an HTTP message."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Polling — Repeatedly sending HTTP requests to check for new data; wasteful."
+    },
+    {
+     "kind": "paragraph",
+     "text": "WebSocket — Persistent, full-duplex, framed channel over one TCP connection."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Full-duplex — Both sides can send at the same time."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Upgrade / 101 — The HTTP exchange that switches a connection to WebSocket."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Sec-WebSocket-Key — 16 random bytes, Base64-encoded, sent to start the handshake."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Base64 — Binary-to-text encoding; 3 bytes → 4 safe characters."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Frame — The small wrapper around each WebSocket message (Day 2)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Blocking — An operation that freezes the thread until it completes."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Non-blocking I/O — Operations that return at once; one thread supervises many sockets."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Event loop — Single thread that dispatches ready I/O and timer events to callbacks."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Callback — A function the event loop calls for you when an event occurs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "uSockets — The small C event-loop + sockets library our client is built on."
+    },
+    {
+     "kind": "paragraph",
+     "text": "std::function — A C++ variable that stores a callable to invoke later."
+    },
+    {
+     "kind": "paragraph",
+     "text": "RAII — Tie resource cleanup to an object’s destructor."
+    },
+    {
+     "kind": "paragraph",
+     "text": "End of Day 1 — next: the WebSocket wire format and our handshake code."
+    }
+   ]
+  }
+ ]
+}

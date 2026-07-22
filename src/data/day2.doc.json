@@ -1,0 +1,632 @@
+{
+ "day": 2,
+ "title": "BUILDING RELIABLE WEBSOCKET SYSTEMS",
+ "sections": [
+  {
+   "id": "d2-doc-intro",
+   "level": 1,
+   "heading": "Introduction",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "BUILDING RELIABLE WEBSOCKET SYSTEMS"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 2 — The Wire Format & Code (part 1)"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Frames, masking, the handshake, and sending & receiving messages"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Reading notes to accompany the lecture"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 2 of 7 · Part 1: uSockets & the low-level client · 90-minute session"
+    },
+    {
+     "kind": "paragraph",
+     "text": "We now open downstream_client.hpp and read real code."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Contents"
+    },
+    {
+     "kind": "paragraph",
+     "text": "1.  Where we are, and today’s goal"
+    },
+    {
+     "kind": "paragraph",
+     "text": "2.  The frame: how a message looks on the wire"
+    },
+    {
+     "kind": "paragraph",
+     "text": "3.  Masking: why clients scramble every byte"
+    },
+    {
+     "kind": "paragraph",
+     "text": "4.  Building a frame — make_ws_frame() line by line"
+    },
+    {
+     "kind": "paragraph",
+     "text": "5.  The close frame — make_ws_close_frame()"
+    },
+    {
+     "kind": "paragraph",
+     "text": "6.  The shape of the client — the DownstreamClient class"
+    },
+    {
+     "kind": "paragraph",
+     "text": "7.  Connecting — connect() line by line"
+    },
+    {
+     "kind": "paragraph",
+     "text": "8.  The upgrade request, and writing it in cb_open"
+    },
+    {
+     "kind": "paragraph",
+     "text": "9.  Catching the 101 — cb_data & check_101()"
+    },
+    {
+     "kind": "paragraph",
+     "text": "10.  Sending a message — send() and write_raw()"
+    },
+    {
+     "kind": "paragraph",
+     "text": "11.  Receiving — dispatch_frames() line by line"
+    },
+    {
+     "kind": "paragraph",
+     "text": "•  Recap & what Day 3 finishes"
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-01",
+   "level": 1,
+   "heading": "1. Where we are, and today’s goal",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "On Day 1 we built the mental model: a socket carries a reliable TCP byte stream; HTTP is the request/response language of the web; a single HTTP Upgrade turns that connection into a WebSocket — a persistent, full-duplex channel; and an event loop drives everything from one thread by calling our callbacks. We also met the crucial warning that TCP has no message boundaries — it hands us bytes, not messages."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Today we cash all of that in. We open the real file, downstream_client.hpp, and read it. By the end you will understand: the exact byte layout of a WebSocket message; why the client must scramble (‘mask’) every byte it sends; the function that builds a frame and the loop that reads them; and the whole path from connect() to a live, message-passing connection. Day 3 then finishes the hard edges — heartbeats, closing, and slow-network buffering."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Read the code boxes slowly. Every snippet below is taken directly from the file you were given. We annotate them in plain English; you do not need to memorise C++ trivia, only follow the story each function tells."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-02",
+   "level": 1,
+   "heading": "2. The frame: how a message looks on the wire",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Because TCP gives no message boundaries, WebSocket wraps every message in a small envelope called a frame. The frame’s header tells the receiver three things: is this the last piece of the message? (the FIN bit), what kind of data is it? (the opcode), and how many payload bytes follow? (the length). Client frames add a 4-byte masking key. Then comes the payload."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 1 — The frame envelope. The first two bytes are always present; the rest depends on size and direction."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Frame"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The unit of transmission in WebSocket: a compact header (FIN + opcode + MASK + length, plus a masking key for client frames) followed by the payload. Framing restores the message boundaries that TCP does not provide."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-03",
+   "level": 2,
+   "heading": "2.1 The opcode: what kind of frame is this?",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The low 4 bits of the first byte are the opcode. A handful of values matter, and they split into data frames and control frames:"
+    },
+    {
+     "kind": "list-item",
+     "text": "0x1 TEXT — a UTF-8 text message."
+    },
+    {
+     "kind": "list-item",
+     "text": "0x2 BINARY — raw binary message."
+    },
+    {
+     "kind": "list-item",
+     "text": "0x8 CLOSE — “I am closing the connection” (may carry a 2-byte status code)."
+    },
+    {
+     "kind": "list-item",
+     "text": "0x9 PING — “are you alive?” (a control frame; the receiver must answer with a pong)."
+    },
+    {
+     "kind": "list-item",
+     "text": "0xA PONG — the reply to a ping."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Control frames (close, ping, pong) are special: they carry at most 125 bytes and are used to manage the connection rather than deliver user data. Our client sends pings on a timer and answers every ping with a pong — the heartbeat machinery of Day 3."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-04",
+   "level": 2,
+   "heading": "2.2 The length: a small number that can escape to a bigger one",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The length lives in the lower 7 bits of the second byte — but 7 bits only reaches 127, far too small for real messages. So two values are escape codes: 126 means “the real length is in the next 2 bytes,” and 127 means “the real length is in the next 8 bytes.” Any value 0–125 is the length itself."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 2 — The three length cases. Our frame builder writes all three; the parser reads all three."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-05",
+   "level": 1,
+   "heading": "3. Masking: why clients scramble every byte",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Here is the single most surprising WebSocket rule: every frame a client sends must be “masked” — each payload byte is XOR-ed with one of four bytes from a random masking key. Frames a server sends must not be masked. This asymmetry exists for security: without it, a malicious page could craft bytes that fool old, dumb HTTP proxies between client and server into caching or mis-routing traffic (‘cache poisoning’). Randomly masking every client frame makes those bytes unpredictable and defuses the attack."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 3 — The asymmetric masking rule that our two functions must respect."
+    },
+    {
+     "kind": "paragraph",
+     "text": "The masking itself is dead simple. Pick 4 random bytes as the key. For payload byte number i, output payload[i] XOR key[i % 4] — the key cycles every four bytes. Because XOR is its own inverse, the server unmasks by applying the identical operation with the same key."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 4 — Masking is one XOR per byte against a 4-byte rotating key. Applying it twice restores the original."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Masking"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The mandatory client-side transform of a WebSocket payload: c[i] = payload[i] XOR maskKey[i % 4], with a fresh random 4-byte key per frame. Reversible by repeating with the same key."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Our client gets its random bytes from tl_rand_byte() — a thread-local Mersenne-Twister generator seeded once per thread. That randomness feeds both the 16-byte Sec-WebSocket-Key (via random_ws_key()) and the 4-byte mask inside every make_ws_frame() call."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-06",
+   "level": 1,
+   "heading": "4. Building a frame — make_ws_frame() line by line",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "This is the function that turns a message into on-the-wire bytes. It takes the payload, an opcode, and a fin flag, and returns a std::string of raw frame bytes. Read it in three parts."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-07",
+   "level": 2,
+   "heading": "4.1 The first byte, and reserving space",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "std::string make_ws_frame(std::string_view payload,\n                          uWS::OpCode opcode, bool fin = true) {\n    std::string f;\n    f.reserve(payload.size() + 10);\n    f += (char)(((fin ? 0x80 : 0) | (uint8_t)opcode));"
+    },
+    {
+     "kind": "paragraph",
+     "text": "f is the buffer we build up. reserve(payload.size() + 10) pre-allocates enough room (payload + up to 10 header bytes) so the string never has to grow mid-build — a small speed win. The next line writes byte 0: 0x80 sets the top FIN bit (this is the final/only fragment), and we OR in the 4-bit opcode. So a final text frame’s first byte is 0x81."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-08",
+   "level": 2,
+   "heading": "4.2 The length field (with the two escape codes)",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "    size_t len = payload.size();\n    if (len < 126) {\n        f += (char)(0x80 | (uint8_t)len);          // MASK bit + 7-bit length\n    } else if (len < 65536) {\n        f += (char)(0x80 | 126);                    // escape: 16-bit length follows\n        f += (char)((len >> 8) & 0xff);             // high byte\n        f += (char)( len       & 0xff);             // low  byte\n    } else {\n        f += (char)(0x80 | 127);                    // escape: 64-bit length follows\n        for (int s = 56; s >= 0; s -= 8)\n            f += (char)((len >> s) & 0xff);         // 8 bytes, big-endian\n    }"
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is Figure 2 in code. Notice 0x80 is OR-ed into every branch: that top bit of byte 1 is the MASK flag, and because we are the client, it is always set. For small messages the length rides in the same byte. For medium ones we emit 126 then two bytes; for large ones, 127 then eight bytes. Multi-byte lengths are written big-endian (most significant byte first) — that shifting loop (s = 56 … 0) peels off one byte at a time from the top."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "0x80 | 126 is not “128 + 126”. The 126 fills the 7 length bits and 0x80 sets the separate mask bit; they occupy different bit positions in the byte. Reading the byte back, a parser strips the top bit off to recover 126."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-09",
+   "level": 2,
+   "heading": "4.3 The masking key and the masked payload",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "    uint8_t mask[4] = {\n        tl_rand_byte(), tl_rand_byte(),\n        tl_rand_byte(), tl_rand_byte()\n    };\n    f.append((char*)mask, 4);                       // the 4-byte key travels in clear\n    for (size_t i = 0; i < len; ++i)\n        f += (char)((uint8_t)payload[i] ^ mask[i % 4]);  // masked payload\n    return f;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Four random bytes become the mask; they are appended unencrypted (the server needs them to unmask). Then the loop writes each payload byte XOR-ed with mask[i % 4] — exactly the formula from Figure 4. The finished std::string is a complete, spec-legal client frame, ready to hand to the socket."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Every outbound message flows through here. send() calls make_ws_frame(data, op); the heartbeat calls it with OpCode::PING; a pong reply calls it with OpCode::PONG; even the close frame is built on top of it. One function, every frame."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-10",
+   "level": 1,
+   "heading": "5. The close frame — make_ws_close_frame()",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Closing politely means sending a CLOSE frame whose payload is a 2-byte status code (optionally followed by a short reason). This helper validates the code, then reuses make_ws_frame."
+    },
+    {
+     "kind": "code",
+     "text": "std::string make_ws_close_frame(int code, std::string_view reason = {}) {\n    const bool standard_code =\n        code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006;\n    const bool application_code = code >= 3000 && code <= 4999;\n    if (!standard_code && !application_code) code = 1000;   // fall back to 'normal'\n    if (reason.size() > 123) reason = reason.substr(0, 123);// keep control frame <=125\n    std::string payload;\n    payload.push_back((char)((code >> 8) & 0xff));          // status code, big-endian\n    payload.push_back((char)( code       & 0xff));\n    payload.append(reason.data(), reason.size());\n    return make_ws_frame(payload, uWS::OpCode::CLOSE);\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The two bool checks encode the spec’s rules about which numbers are legal close codes. 1000 means “normal closure”; the 1004/1005/1006 gaps are values the standard forbids on the wire (they are for local use only); 3000–4999 are the range libraries and applications may define. Anything illegal is quietly rewritten to 1000. The reason is trimmed so the whole payload stays within the 125-byte control-frame limit (2 status bytes + up to 123 reason bytes). Finally the payload is framed as a normal (masked) CLOSE frame."
+    },
+    {
+     "kind": "paragraph",
+     "text": "WATCH OUT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A control frame’s payload may be at most 125 bytes. Forgetting the status code eats 2 of those, which is exactly why the reason is capped at 123. Send an over-long control frame and a strict server will drop your connection."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-11",
+   "level": 1,
+   "heading": "6. The shape of the client — the DownstreamClient class",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "With the frame helpers understood, meet the class that uses them. Its public face is small: a constructor, the on_* callback setters that let your code react to events, and the verbs connect(), send(), close(), force_close()."
+    },
+    {
+     "kind": "code",
+     "text": "class DownstreamClient {\n  using OpenCb  = std::function<void()>;\n  using MsgCb   = std::function<void(std::string_view, uWS::OpCode)>;\n  using CloseCb = std::function<void(int)>;\n  using ErrCb   = std::function<void(std::string_view)>;\n  DownstreamClient(host, port, path, us_loop_t* loop, bind_ip = \"\");\n  void on_open(OpenCb);   void on_message(MsgCb);\n  void on_close(CloseCb); void on_error(ErrCb);   // plug in your behaviour\n  void connect();                 // start the connection + handshake\n  void send(data, op = TEXT);     // send a message\n  void close(code = 1000, reason);// graceful close  (Day 3)\n  void force_close();             // hard kill switch (Day 3)\n};"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Each on_* setter stores a std::function (from Day 1). When the matching event happens, the client invokes the stored function — that is how your code learns a message arrived or the socket closed. Internally the class also holds the state it needs across events: the receive buffer recv_buf_, an outbound buffer out_buffer_, flags such as hs_done_ / closed_ / close_sent_, the heartbeat timer, and a queue of messages sent before the handshake finished."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A theme to notice all day: because callbacks fire at different times, the object must remember where it is between them using member variables. There is no single straight-line function that ‘runs the connection’; the logic is spread across event handlers that share this state."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-12",
+   "level": 1,
+   "heading": "7. Connecting — connect() line by line",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "connect() sets the machine in motion. It creates a uSockets socket context, registers a callback for every event, and asks uSockets to dial the destination."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-13",
+   "level": 2,
+   "heading": "7.1 An address-family sanity check",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "if (!bind_ip_.empty()) {\n    bool host_v6 = host_.find(':') != std::string::npos;\n    bool bind_v6 = bind_ip_.find(':') != std::string::npos;\n    if (host_v6 != bind_v6) {\n        fire_err(\"bind_ip address family does not match host (IPv4/IPv6 mismatch)\");\n        return;\n    }\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "If the caller asked to go out from a specific local address (bind_ip_), it must be the same family as the destination — you cannot bind an IPv4 source to reach an IPv6 host. A colon in the string is a reliable “this is IPv6” signal. Catching the mismatch here turns a confusing, repeating low-level error into one clear message."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-14",
+   "level": 2,
+   "heading": "7.2 Create the context and register callbacks",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "struct us_socket_context_options_t opts{};\nctx_ = us_create_socket_context(0, loop_, (int)sizeof(Ext), opts);\nif (!ctx_) { fire_err(\"failed to create socket context\"); return; }\nus_socket_context_on_open          (0, ctx_, cb_open);\nus_socket_context_on_data          (0, ctx_, cb_data);\nus_socket_context_on_writable      (0, ctx_, cb_writable);\nus_socket_context_on_close         (0, ctx_, cb_close);\nus_socket_context_on_timeout       (0, ctx_, cb_timeout);\nus_socket_context_on_end           (0, ctx_, cb_end);\nus_socket_context_on_connect_error (0, ctx_, cb_connect_err);"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A socket context is uSockets’ container for a family of sockets that share behaviour. The sizeof(Ext) tells uSockets to reserve a little extra memory on each socket for us — we use it to stash a back-pointer to our object. Then we wire up one handler per event. This is the program: from here on, we only run when uSockets calls one of these cb_* functions."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-15",
+   "level": 2,
+   "heading": "7.3 Dial out — and a first look at the thread_local trick",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "tl_pending_ = this;                       // (explained fully on Day 3)\nsock_ = us_socket_context_connect(\n            0, ctx_, host_.c_str(), port_,\n            bind_ip_.empty() ? nullptr : bind_ip_.c_str(),\n            0, (int)sizeof(Ext));\nif (sock_) {\n    auto* ext = (Ext*)us_socket_ext(0, sock_);\n    ext->owner = this;                    // store back-pointer in the socket\n} else {\n    fire_err(\"us_socket_context_connect returned null\");\n}\ntl_pending_ = nullptr;"
+    },
+    {
+     "kind": "paragraph",
+     "text": "us_socket_context_connect starts the TCP connection (the 3-way handshake from Day 1) and returns a socket handle. We then store this — a pointer to our DownstreamClient — inside the socket’s reserved Ext memory, so that later, inside a plain C callback, we can find our way back to the object."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The tl_pending_ = this bracketing exists for a subtle timing problem: for a localhost connection the ‘connected’ or ‘failed’ callback can fire synchronously, before the line that stores ext->owner runs. The thread-local pointer gives those callbacks a fallback way to find the object in that instant. We dedicate a full section to this on Day 3 — for now, just register that it is a safety net for synchronous callbacks."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-16",
+   "level": 1,
+   "heading": "8. The upgrade request, and writing it in cb_open",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Once TCP is connected, uSockets calls cb_open. That is our cue to send the HTTP Upgrade request that asks to become a WebSocket."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-17",
+   "level": 2,
+   "heading": "8.1 Building the request text — upgrade_request()",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "std::string upgrade_request() const {\n    bool is_v6 = host_.find(':') != std::string::npos;\n    std::string host_hdr;\n    if (is_v6) { host_hdr = \"[\" + host_ + \"]\"; }   // IPv6 literals need brackets\n    else       { host_hdr = host_; }\n    host_hdr += \":\" + std::to_string(port_);\n    std::string req = \"GET \" + path_ + \" HTTP/1.1\\r\\nHost: \" + host_hdr + \"\\r\\n\";\n    for (const auto& hdr : extra_headers_)             // caller-supplied headers\n        req += hdr.first + \": \" + hdr.second + \"\\r\\n\";\n    req += \"Upgrade: websocket\\r\\nConnection: Upgrade\\r\\n\"\n           \"Sec-WebSocket-Key: \" + ws_key_ + \"\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n\";\n    return req;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "This assembles the exact text from Day 1’s Figure 5. The Host header is built carefully: an IPv6 literal must be wrapped in [...], and the port is always appended. Any headers the caller added earlier via add_header() (a correlation ID, an auth token) are injected next. Finally the mandatory WebSocket headers close the block, and the double \\r\\n\\r\\n marks the end. ws_key_ is the Base64 key generated at construction."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-18",
+   "level": 2,
+   "heading": "8.2 Sending it — cb_open",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "static us_socket_t* cb_open(us_socket_t* s, int, char*, int) {\n    auto* ext = (Ext*)us_socket_ext(0, s);\n    if (tl_pending_) ext->owner = tl_pending_;   // catch synchronous fire\n    auto* self = ext->owner;\n    if (!self) return s;\n    self->sock_ = s;\n    std::string req = self->upgrade_request();\n    us_socket_write(0, s, req.data(), (int)req.size(), 0);\n    return s;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Look at the shape of this callback, because every cb_* follows it: it is a static function (so uSockets can call it as a plain C function pointer), it recovers self from the socket’s Ext memory (falling back to tl_pending_ if the store hasn’t happened yet), bails out if there is no owner, and only then does real work — here, building and writing the upgrade request straight onto the socket."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "This static-function-plus-owner-pointer pattern is the bridge between the C world of uSockets and the C++ world of our object, exactly as previewed on Day 1. Once you can read cb_open, you can read all of them."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-19",
+   "level": 1,
+   "heading": "9. Catching the 101 — cb_data & check_101()",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The server’s reply arrives as bytes in cb_data. Until the handshake is done, those bytes are HTTP; afterwards, they are WebSocket frames. cb_data handles both phases."
+    },
+    {
+     "kind": "code",
+     "text": "static us_socket_t* cb_data(us_socket_t* s, char* data, int len) {\n    auto* self = ((Ext*)us_socket_ext(0, s))->owner;\n    if (!self) return s;\n    if (!self->hs_done_) {                         // ---- still handshaking ----\n        self->recv_buf_.append(data, len);\n        if (self->check_101(self->recv_buf_)) {\n            auto pos = self->recv_buf_.find(\"\\r\\n\\r\\n\");\n            std::string leftover = self->recv_buf_.substr(pos + 4);\n            self->recv_buf_.clear(); self->recv_offset_ = 0;\n            self->hs_done_ = true;\n            self->start_heartbeat();\n            if (self->closed_) return s;\n            if (self->open_cb_) self->open_cb_();          // tell the caller: open!\n            for (auto& m : self->queue_)                   // flush pre-handshake sends\n                self->write_raw(make_ws_frame(m.data, m.op));\n            self->queue_.clear();\n            if (!leftover.empty()) {                       // frames glued to the 101\n                self->recv_buf_ = std::move(leftover);\n                self->dispatch_frames();\n            }\n        }\n    } else {                                       // ---- normal operation ----\n        self->recv_buf_.append(data, len);\n        self->dispatch_frames();\n    }\n    return s;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Trace the handshake branch. We append whatever arrived to recv_buf_ (because, per Day 1, a reply may come in several TCP chunks). We test with check_101. When the handshake is complete we do six things in order: split off any leftover bytes that came after the headers, reset the buffer, mark hs_done_, start the heartbeat timer, fire the caller’s open_cb_, and flush any messages that were queued before we were ready. Finally — the clever bit — if the server was fast enough to glue a WebSocket frame onto the tail of its 101 response, those leftover bytes are fed straight into dispatch_frames() so nothing is lost."
+    },
+    {
+     "kind": "code",
+     "text": "bool check_101(const std::string& buf) {\n    return buf.find(\"101\") != std::string::npos\n        && buf.find(\"\\r\\n\\r\\n\") != std::string::npos;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "check_101 is deliberately minimal: it declares the handshake successful once the buffer contains both the status token 101 and the blank line that ends the headers. The blank line is essential — it proves we have the whole header block, not a truncated piece of it."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Once hs_done_ is true, the same recv_buf_ is reused for frame bytes, and every future cb_data simply appends and calls dispatch_frames(). The handshake code never runs again for this connection."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-20",
+   "level": 1,
+   "heading": "10. Sending a message — send() and write_raw()",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Sending is short, and it respects timing. If the handshake isn’t finished yet, we cannot legally frame WebSocket data, so the message is queued for the flush we just saw in cb_data."
+    },
+    {
+     "kind": "code",
+     "text": "void send(std::string_view data, uWS::OpCode op = uWS::OpCode::TEXT) {\n    if (!sock_ || closed_ || close_sent_) return;   // nothing to send on\n    if (!hs_done_) { queue_.push_back({std::string(data), op}); return; }\n    write_raw(make_ws_frame(data, op));             // frame it and write\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The guard rejects sends when there is no socket, when we are closed, or when a Close has already been sent (you must not send data after starting to close). Otherwise: before the handshake, queue; after it, build the frame with make_ws_frame and hand the bytes to write_raw."
+    },
+    {
+     "kind": "code",
+     "text": "void write_raw(const std::string& bytes) {\n    if (!sock_ || closed_ || bytes.empty()) return;\n    if (out_offset_ < out_buffer_.size()) {         // already backed up?\n        out_buffer_.append(bytes); return;          //   preserve order, queue it\n    }\n    out_buffer_.clear(); out_offset_ = 0;\n    int written = us_socket_write(0, sock_, bytes.data(), (int)bytes.size(), 0);\n    if (written < 0) written = 0;\n    if (written < (int)bytes.size())                // socket couldn't take it all\n        out_buffer_.append(bytes.data() + written, bytes.size() - written);\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "write_raw is our single exit to the network, and it already hints at Day 3’s big topic: backpressure. It tries to write immediately, but a socket may accept only part of the bytes when the network is congested. Whatever the kernel couldn’t take is stored in out_buffer_ to be sent later, and if a backlog already exists we simply append (never jumping the queue, so bytes stay in order). Day 3 completes the story with cb_writable, which drains that buffer when the socket is ready again."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-21",
+   "level": 1,
+   "heading": "11. Receiving — dispatch_frames() line by line",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "This is the mirror of make_ws_frame: it reads bytes out of recv_buf_ and reconstructs whole messages. It loops because one TCP chunk may hold several frames, and it stops gracefully when only a partial frame is present."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 5 — The parse loop: take a whole frame if present, act on it, advance; otherwise wait for more bytes."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-22",
+   "level": 2,
+   "heading": "11.1 Read the header and decide if a whole frame is present",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "size_t available = recv_buf_.size() - recv_offset_;\nwhile (available >= 2) {                              // need 2 bytes for a header\n    auto* b = (const uint8_t*)(recv_buf_.data() + recv_offset_);\n    uint8_t op  = b[0] & 0x0f;                        // opcode = low 4 bits\n    size_t plen = b[1] & 0x7f, hlen = 2;             // 7-bit length, header=2 so far\n    if (plen == 126) {                               // 16-bit length escape\n        if (available < 4) break;\n        plen = ((size_t)b[2] << 8) | b[3]; hlen = 4;\n    } else if (plen == 127) {                        // 64-bit length escape\n        if (available < 10) break;\n        plen = 0;\n        for (int i = 2; i < 10; ++i) plen = (plen << 8) | b[i];\n        hlen = 10;\n    }\n    if (available < hlen + plen) break;              // whole frame not here yet"
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is Figure 2 read in reverse. We take the opcode from byte 0 and the 7-bit length from byte 1. If that length is an escape code, we make sure enough header bytes have arrived, then read the true length from the following 2 or 8 bytes (big-endian, matching how we wrote them). The three break statements are the heart of correct TCP handling: if the full header or the full payload has not arrived yet, stop and wait — cb_data will call us again when more bytes come. Note there is no mask handling here, because (Figure 3) server frames are never masked."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-23",
+   "level": 2,
+   "heading": "11.2 Act on the frame by opcode",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "    std::string_view payload(recv_buf_.data() + recv_offset_ + hlen, plen);\n    auto opc = static_cast<uWS::OpCode>(op);\n    if (opc == CLOSE)      { /* closing handshake — Day 3 */ }\n    else if (opc == PING)  { write_raw(make_ws_frame(payload, PONG)); }  // reply\n    else if (opc == PONG)  { /* clear the heartbeat wait — Day 3 */ }\n    else if (msg_cb_ && (opc == TEXT || opc == BINARY))\n        msg_cb_(payload, opc);                        // deliver to the caller\n    recv_offset_ += hlen + plen;                      // advance past this frame\n    available    -= hlen + plen;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "With a complete frame in hand, we build a string_view over its payload (a cheap window — no copy) and branch on the opcode. Text and binary frames are handed to your msg_cb_. A ping is answered immediately with a pong. Close and pong trigger the connection-management logic we cover on Day 3. Then we advance recv_offset_ past the frame and loop for the next one."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-24",
+   "level": 2,
+   "heading": "11.3 Compact the buffer once, at the end",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "if (recv_offset_ > 0) {\n    recv_buf_.erase(0, recv_offset_);   // drop all consumed bytes in one go\n    recv_offset_ = 0;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Rather than erasing each frame from the front of the buffer as it is consumed (which would repeatedly shuffle the remaining bytes), the loop just moves an offset forward and does a single erase at the end. This ‘amortized compaction’ keeps parsing fast even when many small frames arrive together — a nice example of a real-world performance choice hiding in simple code."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "So the complete receive path is: cb_data appends bytes → dispatch_frames peels off every whole frame → text/binary go to your on_message handler, pings are answered, and control frames feed the Day 3 machinery. The offset-plus-single-erase design is why it stays efficient under load."
+    }
+   ]
+  },
+  {
+   "id": "d2-doc-25",
+   "level": 1,
+   "heading": "Recap & what Day 3 finishes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Today we read the core of the client. You can now explain, from memory: the byte layout of a frame; why the client masks and the server does not; how make_ws_frame builds a frame and dispatch_frames reads one; the journey from connect() through cb_open and cb_data to a live connection; and how send() queues before the handshake and writes after it."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Three threads were deliberately left dangling — they are Day 3:"
+    },
+    {
+     "kind": "list-item",
+     "text": "The heartbeat. The ping-on-a-timer, wait-for-pong, and give-up-on-timeout state machine that keeps the connection provably alive."
+    },
+    {
+     "kind": "list-item",
+     "text": "Closing. The graceful CLOSE handshake (close()), echoing the peer’s close, close_after_flush, and the abortive force_close() with its SO_LINGER TCP reset."
+    },
+    {
+     "kind": "list-item",
+     "text": "Backpressure. How cb_writable drains out_buffer_ when a slow network finally accepts more, and how that ties into draining before close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Plus the promised deep-dive on the thread_local tl_pending_ trick and why synchronous callbacks make it necessary."
+    },
+    {
+     "kind": "paragraph",
+     "text": "End of Day 2 — next: heartbeats, closing, backpressure, and the thread_local trick."
+    }
+   ]
+  }
+ ]
+}

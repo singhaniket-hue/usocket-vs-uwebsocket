@@ -1,0 +1,540 @@
+{
+ "day": 3,
+ "title": "BUILDING RELIABLE WEBSOCKET SYSTEMS",
+ "sections": [
+  {
+   "id": "d3-doc-intro",
+   "level": 1,
+   "heading": "Introduction",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "BUILDING RELIABLE WEBSOCKET SYSTEMS"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 3 — Robustness & Code (part 2)"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Backpressure, heartbeats, closing, and the thread_local trick"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Reading notes to accompany the lecture"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 3 of 7 · Part 1: uSockets & the low-level client · 90-minute session"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The hard parts that make the client production-ready — and the close of Part 1."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Contents"
+    },
+    {
+     "kind": "paragraph",
+     "text": "1.  Recap, and the four hard problems"
+    },
+    {
+     "kind": "paragraph",
+     "text": "2.  Backpressure — finishing the write path (cb_writable)"
+    },
+    {
+     "kind": "paragraph",
+     "text": "3.  The heartbeat — proving the peer is alive"
+    },
+    {
+     "kind": "paragraph",
+     "text": "4.  The closing handshake — leaving politely"
+    },
+    {
+     "kind": "paragraph",
+     "text": "5.  force_close() — the hard kill switch & SO_LINGER"
+    },
+    {
+     "kind": "paragraph",
+     "text": "6.  The lifecycle callbacks — close, end, timeout, connect_error"
+    },
+    {
+     "kind": "paragraph",
+     "text": "7.  The thread_local trick — a callback that fires too early"
+    },
+    {
+     "kind": "paragraph",
+     "text": "8.  Loose ends: IPv4/IPv6, and the destructor"
+    },
+    {
+     "kind": "paragraph",
+     "text": "9.  The whole state machine at a glance"
+    },
+    {
+     "kind": "paragraph",
+     "text": "•  End of Part 1 — and what Part 2 adds"
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-01",
+   "level": 1,
+   "heading": "1. Recap, and the four hard problems",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "By the end of Day 2 our client could connect, complete the handshake, send framed messages, and parse incoming frames. That is a working WebSocket client — in a perfect world. The real world is not perfect: networks get congested, peers go silent, connections must be torn down cleanly, and callbacks sometimes fire at awkward moments. Day 3 is about the code that copes with all of that."
+    },
+    {
+     "kind": "paragraph",
+     "text": "We tackle four hard problems, each a piece of the same file: backpressure (a network too slow to accept our writes), the heartbeat (detecting a peer that has silently vanished), the closing handshake (ending the conversation without losing data), and the abortive force_close (cutting the cord instantly when needed). Then we settle the debt we owe from Day 1 — the curious thread_local pointer — and step back to see the whole state machine."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-02",
+   "level": 1,
+   "heading": "2. Backpressure — finishing the write path",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Recall write_raw from Day 2: it tries to send immediately, and whatever the kernel cannot accept right now it stashes in out_buffer_. The missing half is: who sends the stashed bytes later? The answer is the event loop, through the cb_writable callback, which fires when a previously-full socket has room again."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · Backpressure"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The situation where a receiver (or the network) cannot accept data as fast as the sender produces it. A correct async client must buffer the excess and resume sending later, never blocking the event-loop thread to wait."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 1 — Write what fits now; buffer the rest; let cb_writable drain it when the socket reopens."
+    },
+    {
+     "kind": "code",
+     "text": "static us_socket_t* cb_writable(us_socket_t* s) {\n    auto* self = ((Ext*)us_socket_ext(0, s))->owner;\n    if (!self) return s;\n    size_t pending = self->out_buffer_.size() - self->out_offset_;\n    if (pending > 0) {\n        int written = us_socket_write(0, s,\n            self->out_buffer_.data() + self->out_offset_, (int)pending, 0);\n        if (written > 0) self->out_offset_ += written;\n        if (self->out_offset_ >= self->out_buffer_.size()) {   // fully drained\n            self->out_buffer_.clear(); self->out_offset_ = 0;\n            if (self->drain_cb_) self->drain_cb_();\n            if (self->close_after_flush_) self->finish_transport_close();\n        } else if (self->out_offset_ > self->out_buffer_.size() / 2) {\n            self->out_buffer_.erase(0, self->out_offset_);      // compact\n            self->out_offset_ = 0;\n        }\n    }\n    return s;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Read it as three outcomes. We write as much of the pending backlog as the socket will take, advancing out_offset_ by however many bytes went out. If everything drained, we clear the buffer, fire the optional drain_cb_ (so the caller knows it is safe to send more), and — importantly — if a close was waiting for this flush, we finish it now. If only some drained, we leave the rest for the next cb_writable, but once the consumed offset passes the halfway mark we compact the buffer (erase the sent prefix) so it cannot grow without bound. This mirrors the offset-plus-single-erase trick we admired in dispatch_frames."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Notice the out_offset_ design appears twice in this client — for reading (recv_buf_ / recv_offset_) and for writing (out_buffer_ / out_offset_). Same idea both times: advance a cursor cheaply, and only pay for a real erase occasionally. Recognising a repeated pattern is how a big file becomes small in your head."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "getBufferedAmount() returns out_buffer_.size() - out_offset_ — the number of bytes still waiting to go out. A caller watching this value can slow down its own sending when the backlog grows, which is backpressure done cooperatively."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-03",
+   "level": 1,
+   "heading": "3. The heartbeat — proving the peer is alive",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A TCP connection can look perfectly open while the peer has actually vanished (its machine crashed, a cable was pulled). No bytes arrive, but none are expected, so nothing seems wrong — until you try to send and discover the connection died long ago. The defence is a heartbeat: periodically send a PING and require a PONG back within a deadline. Our client implements a strict one-outstanding-ping state machine."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 2 — IDLE → send ping → await pong → (matched: back to IDLE) or (timeout: force_close)."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-04",
+   "level": 2,
+   "heading": "3.1 Turning it on",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "void configure_heartbeat(unsigned ping_interval_ms, unsigned pong_timeout_ms) {\n    heartbeat_interval_ms_ = ping_interval_ms;\n    pong_timeout_ms_       = pong_timeout_ms;\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The client has no heartbeat policy of its own; you configure one before connecting. Both values must be zero (disabled) or positive (enabled). start_heartbeat() — called the moment the handshake completes — creates a uSockets timer and arms it for the first interval. stop_heartbeat() closes that timer and clears the waiting state; it is called from every teardown path so a timer never outlives its socket."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-05",
+   "level": 2,
+   "heading": "3.2 The tick — the heart of the machine",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "void heartbeat_tick() {\n    if (closed_ || !sock_ || !hs_done_ || close_sent_) return;\n    if (awaiting_pong_) {                        // last ping was never answered\n        awaiting_pong_ = false;\n        fire_err(\"downstream WebSocket pong timeout\");\n        force_close();                           // peer is gone → kill it\n        return;\n    }\n    outstanding_ping_ = \"wakebridge-heartbeat-\" + std::to_string(++ping_sequence_);\n    awaiting_pong_ = true;\n    write_raw(make_ws_frame(outstanding_ping_, uWS::OpCode::PING));\n    if (ping_sent_cb_) ping_sent_cb_(outstanding_ping_);\n    arm_heartbeat(pong_timeout_ms_);             // now wait for the pong\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "This one function is the whole state machine. When the timer fires, it asks a single question: was I already waiting for a pong? If yes, the previous ping went unanswered for the full timeout — the peer is presumed dead, so we report the error and force_close(). If no, we send a fresh ping (with a unique sequence number in its payload so we can match the reply), set awaiting_pong_, and re-arm the timer — but this time for the shorter pong_timeout_ms_. The timer thus alternates between ‘time to ping again’ and ‘pong is overdue’, which is exactly the two-arrow cycle in Figure 2."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-06",
+   "level": 2,
+   "heading": "3.3 Catching the pong (and answering pings)",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The other half lives back in dispatch_frames, in the control-frame branches we deferred from Day 2:"
+    },
+    {
+     "kind": "code",
+     "text": "} else if (opc == uWS::OpCode::PING) {\n    if (ping_received_cb_) ping_received_cb_(payload);\n    write_raw(make_ws_frame(payload, uWS::OpCode::PONG));   // must echo the payload\n    if (pong_sent_cb_) pong_sent_cb_(payload);\n} else if (opc == uWS::OpCode::PONG) {\n    if (pong_received_cb_) pong_received_cb_(payload);\n    if (awaiting_pong_ && payload == outstanding_ping_) {   // is it OUR pong?\n        awaiting_pong_ = false;\n        outstanding_ping_.clear();\n        arm_heartbeat(heartbeat_interval_ms_);             // healthy → next interval\n    }\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "Two responsibilities here. First, if the peer pings us, we must answer with a PONG carrying the identical payload — that is the mirror of what we expect from them. Second, when a PONG arrives we check that its payload matches the exact ping we sent (payload == outstanding_ping_); only then do we clear awaiting_pong_ and re-arm the timer for a full interval. Matching the payload means a stale or unrelated pong cannot accidentally reset our liveness check."
+    },
+    {
+     "kind": "paragraph",
+     "text": "WATCH OUT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The check payload == outstanding_ping_ matters. Without it, any pong — even a leftover from a previous cycle — would look like proof of life. Tying each pong to a unique ping sequence closes that gap."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-07",
+   "level": 1,
+   "heading": "4. The closing handshake — leaving politely",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "WebSocket does not end by simply hanging up the TCP call. Both sides exchange a CLOSE frame so they agree the conversation is over and no in-flight message is dropped. Either side may start it; our client handles both directions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 3 — Case A: we send CLOSE and await the echo. Case B: the peer sends CLOSE and we echo it."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-08",
+   "level": 2,
+   "heading": "4.1 When we initiate — close()",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "void close(int code = 1000, std::string_view reason = {}) {\n    if (closed_ || close_sent_) return;\n    if (!sock_ || !hs_done_) {                 // can't send a WS close yet\n        notify_close(1006); force_close(); return;   // treat as abnormal\n    }\n    stop_heartbeat();\n    close_sent_ = true;\n    write_raw(make_ws_close_frame(code, reason));\n    us_socket_timeout(0, sock_, close_timeout_seconds_);   // 4-second guard\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "If we are still connecting or handshaking, there is no way to send a proper WebSocket CLOSE, so we report an abnormal close (code 1006) and pull the plug with force_close(). Otherwise we stop the heartbeat, mark close_sent_, write the CLOSE frame — and then, crucially, keep the TCP connection open and arm a 4-second timeout. We are giving the peer a chance to send its own CLOSE back. If it never does, the timeout fires and we give up."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-09",
+   "level": 2,
+   "heading": "4.2 When the peer initiates — the CLOSE branch of dispatch_frames",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "if (opc == uWS::OpCode::CLOSE) {\n    int close_code = 1005;                     // 'no code' local default\n    if (payload.size() >= 2)\n        close_code = (uint8_t)payload[0] << 8 | (uint8_t)payload[1];\n    close_received_ = true;\n    stop_heartbeat();\n    if (!close_sent_) {                        // peer started it → echo back\n        close_sent_ = true;\n        write_raw(make_ws_frame(payload, uWS::OpCode::CLOSE));\n    }\n    notify_close(close_code);\n    if (out_offset_ < out_buffer_.size())      // still bytes to flush?\n        close_after_flush_ = true;             //   close once cb_writable drains\n    else\n        finish_transport_close();              //   nothing pending → close now\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "When a CLOSE arrives we read the peer’s status code (defaulting to 1005, the local ‘no code present’ value, if the payload is too short to hold one). We record close_received_, stop the heartbeat, and — if we had not already sent our own CLOSE — echo the payload back to complete the handshake. We tell the caller via notify_close. Then the subtle part: if there are still unsent bytes in out_buffer_, we must not slam the socket shut and lose them, so we set close_after_flush_ and let cb_writable finish the job (that is the branch you saw in section 2). If nothing is pending, we close the transport immediately."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-10",
+   "level": 2,
+   "heading": "4.3 The two finishers — notify_close() and finish_transport_close()",
+   "blocks": [
+    {
+     "kind": "code",
+     "text": "void notify_close(int code) {                 // tell the caller — exactly once\n    if (close_notified_) return;\n    close_notified_ = true;\n    if (close_cb_) close_cb_(code);\n}\nvoid finish_transport_close() {               // actually close the TCP socket\n    if (closed_) return;\n    closed_ = true;\n    stop_heartbeat();\n    if (sock_) { auto* s = sock_; sock_ = nullptr; us_socket_close(0, s, 0, nullptr); }\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "These separate two different ideas that beginners often conflate: telling your code the connection closed (notify_close, guarded by close_notified_ so your on_close fires exactly once no matter how many paths reach it) versus actually releasing the OS socket (finish_transport_close, guarded by closed_). Keeping them apart, each with its own idempotent guard flag, is what makes the many teardown paths safe to combine."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-11",
+   "level": 1,
+   "heading": "5. force_close() — the hard kill switch",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Sometimes politeness is the wrong choice: a pong timed out, the object is being destroyed, or we need the connection gone now without waiting for buffered bytes or a CLOSE exchange. That is force_close() — an abortive close that resets the TCP connection instantly."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 4 — A normal close sends FIN and may linger; SO_LINGER {1,0} sends an immediate RST instead."
+    },
+    {
+     "kind": "code",
+     "text": "void force_close() {\n    if (closed_ && !ctx_ && !heartbeat_timer_) return;   // already fully torn down\n    closed_ = true;\n    stop_heartbeat();\n    if (sock_) {\n        int fd = (int)(uintptr_t)us_socket_get_native_handle(0, sock_);\n        struct linger reset_option{1, 0};                // on=1, seconds=0\n        if (setsockopt(fd, SOL_SOCKET, SO_LINGER,\n                       &reset_option, sizeof(reset_option)) != 0)\n            fprintf(stderr, \"SO_LINGER setup failed: %s\\n\", strerror(errno));\n        out_buffer_.clear(); out_offset_ = 0; close_after_flush_ = false;\n        us_socket_close(0, sock_, 0, nullptr);\n        sock_ = nullptr;\n    }\n    if (ctx_) { us_socket_context_free(0, ctx_); ctx_ = nullptr; }\n}"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The heart of it is the linger struct set to {1, 0}: linger enabled, with a timeout of zero seconds. Normally closing a socket performs a graceful shutdown — it sends a FIN and may keep the socket around for seconds letting queued bytes drain. With SO_LINGER at zero, the OS instead throws away any queued data and sends a RST (reset), so the connection dies at once. To do this the code reaches past uSockets to the raw OS file descriptor via us_socket_get_native_handle and calls setsockopt directly."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Everything else in the function is bookkeeping that makes force_close safe to call from anywhere and more than once: the guard at the top short-circuits if there is nothing left to do; the heartbeat timer is stopped; the outbound buffer is cleared (we are discarding it deliberately); the socket is closed and nulled; and the socket context is freed so no memory leaks. This is the function the destructor calls, which is why destroying a client object can never leak a socket, a timer, or a context."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · SO_LINGER (with timeout 0)"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A socket option that makes close() abortive: the kernel discards unsent data and sends a TCP RST instead of a graceful FIN. Used deliberately here for an instant, no-wait teardown."
+    },
+    {
+     "kind": "paragraph",
+     "text": "WATCH OUT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "An abortive RST is the right tool only when you have given up on the connection. Using it for a normal shutdown can lose the last bytes you sent and shows the peer an error rather than a clean close. That is exactly why the client has both close() and force_close()."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-12",
+   "level": 1,
+   "heading": "6. The lifecycle callbacks — close, end, timeout, connect_error",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "uSockets notifies us of transport-level events through four more cb_* functions. Each is short, and each has the same job: update our flags, tell the caller if appropriate, and make sure the socket is released. They exist because a connection can end in several ways that our own close() never initiated."
+    },
+    {
+     "kind": "code",
+     "text": "cb_close       // the socket closed. If we never decoded a CLOSE frame,\n               //   report abnormal closure 1006 via notify_close().\ncb_end         // the peer half-closed the TCP stream (a FIN). Same handling:\n               //   stop heartbeat, mark closed, notify 1006 if no WS close seen.\ncb_timeout     // our armed timeout fired. If we were mid closing-handshake\n               //   (close_sent_ but no close_received_) → 'close handshake\n               //   timeout' + notify 1006; otherwise a plain connection timeout.\ncb_connect_err // the TCP connection never established → fire on_error."
+    },
+    {
+     "kind": "paragraph",
+     "text": "The recurring value 1006 is worth calling out: it is the WebSocket status for abnormal closure — “the connection dropped without a proper CLOSE frame.” Whenever the transport dies underneath us and we never saw a CLOSE, that is what the caller is told, so application code can always distinguish a clean shutdown (the code the peer sent) from a dropped connection (1006). And because notify_close is idempotent, it does not matter that several of these paths might all try to report it — the caller hears exactly once."
+    },
+    {
+     "kind": "paragraph",
+     "text": "HOW THIS SHOWS UP IN OUR CLIENT"
+    },
+    {
+     "kind": "paragraph",
+     "text": "cb_connect_err is also where the tl_pending_ fallback earns its keep: if the connection fails synchronously (common for localhost), this callback can run before ext->owner was ever stored, so it recovers self from tl_pending_. That is our cue for section 7."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-13",
+   "level": 1,
+   "heading": "7. The thread_local trick — a callback that fires too early",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "We have deferred this since Day 1. Here is the whole story. Look again at the shape of connect():"
+    },
+    {
+     "kind": "code",
+     "text": "tl_pending_ = this;                              // (1) stash a fallback pointer\nsock_ = us_socket_context_connect(0, ctx_, host, port, ...);  // (2) dial\nif (sock_) { ((Ext*)us_socket_ext(0, sock_))->owner = this; } // (3) normal store\ntl_pending_ = nullptr;                           // (4) clear the fallback"
+    },
+    {
+     "kind": "paragraph",
+     "text": "The normal expectation is: connect returns a socket, and later — on a future turn of the event loop — uSockets calls cb_open or cb_connect_err, by which time step (3) has long since stored our this pointer in the socket’s Ext memory. Every callback finds its owner there. Simple."
+    },
+    {
+     "kind": "paragraph",
+     "text": "But there is an exception. When the destination is localhost, the operating system can complete (or reject) the connection immediately, and uSockets may then call cb_open or cb_connect_err synchronously — from inside step (2), before step (3) has run. In that instant, the socket’s ext->owner is still empty. A naive callback would find no owner and silently do nothing, dropping the connection."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Figure 5 — For localhost, the callback can fire inside connect(), before ext->owner is set. tl_pending_ is the fallback."
+    },
+    {
+     "kind": "paragraph",
+     "text": "The fix is the thread_local pointer tl_pending_. Just before dialing we set it to this; just after, we clear it. Any callback that runs during that narrow window can recover the object from it. You can see the fallback at the top of the callbacks:"
+    },
+    {
+     "kind": "code",
+     "text": "static us_socket_t* cb_open(us_socket_t* s, int, char*, int) {\n    auto* ext = (Ext*)us_socket_ext(0, s);\n    if (tl_pending_) ext->owner = tl_pending_;   // fill in the owner we couldn't store yet\n    auto* self = ext->owner;\n    ..."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-14",
+   "level": 2,
+   "heading": "7.1 Why thread_local, specifically?",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Why not an ordinary global variable? Because a program may run several event loops on several threads, each dialing its own connections at the same time. A single shared global would be a race: two threads writing tl_pending_ at once would clobber each other. Marking it thread_local gives each thread its own private copy, so thread A’s pending pointer can never be seen or overwritten by thread B. The window is opened and closed entirely within one function on one thread, so per-thread storage is exactly the right scope — no locks required."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DEFINITION · thread_local"
+    },
+    {
+     "kind": "paragraph",
+     "text": "A storage class giving each thread its own independent instance of a variable. Here it makes the connect-time fallback pointer safe even when many event-loop threads dial connections concurrently."
+    },
+    {
+     "kind": "paragraph",
+     "text": "NOTE"
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is a lovely example of a whole category of async bug: re-entrancy, where a callback fires in the middle of the very function that triggered it. The tl_pending_ pattern — publish a pointer, do the call, unpublish — is a compact, lock-free way to survive it. Now you can read the comment in the source (“Bind this contextually for synchronous localhost connections”) and know exactly what it protects against."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-15",
+   "level": 1,
+   "heading": "8. Loose ends: IPv4/IPv6, and the destructor",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Two smaller details round out the file. First, IPv4 vs IPv6 appears in three places, always using the same clue — an IPv6 address literal contains a colon, an IPv4 dotted-quad or DNS name never does. connect() uses it to reject a bind_ip whose family does not match the host; upgrade_request() uses it to wrap an IPv6 literal in [...] for the Host header. One tiny test (host_.find(':')) quietly handles both address families throughout."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Second, the destructor:"
+    },
+    {
+     "kind": "code",
+     "text": "~DownstreamClient() { force_close(); }"
+    },
+    {
+     "kind": "paragraph",
+     "text": "One line, but it embodies the RAII principle from Day 1: whatever state the object is in when it is destroyed — connecting, open, half-closed — force_close() tears everything down safely (socket, timer, context) because, as we saw, it is written to be callable from any state and more than once. You cannot leak a connection by forgetting to close it; letting the object go out of scope is enough."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-16",
+   "level": 1,
+   "heading": "9. The whole state machine at a glance",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Much of this client’s correctness lives in a handful of boolean flags that record ‘where are we?’ across all those callbacks. Seeing them together is the best summary of the design:"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "state flag",
+       "what it means"
+      ],
+      [
+       "hs_done_",
+       "The HTTP upgrade completed; from here on bytes are WebSocket frames, not HTTP."
+      ],
+      [
+       "closed_",
+       "The transport is gone; force_close / finish_transport_close have run. No more I/O."
+      ],
+      [
+       "close_sent_",
+       "We have written a CLOSE frame (or begun closing). send() is now refused."
+      ],
+      [
+       "close_received_",
+       "The peer sent us a CLOSE frame; the closing handshake is (half) done."
+      ],
+      [
+       "close_notified_",
+       "on_close has already been fired — guards against notifying the caller twice."
+      ],
+      [
+       "close_after_flush_",
+       "A close is pending until out_buffer_ finishes draining in cb_writable."
+      ],
+      [
+       "awaiting_pong_",
+       "A heartbeat ping is outstanding; the next timer tick is the pong deadline."
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Every tricky behaviour we studied is one of these flags being set on one path and checked on another: send() checks close_sent_; cb_writable checks close_after_flush_; heartbeat_tick checks awaiting_pong_; notify_close checks close_notified_. There is no central controller — the flags are the controller, shared between event handlers that each run for a few microseconds and hand off to the next."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-17",
+   "level": 1,
+   "heading": "End of Part 1 — and what Part 2 adds",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Over the first three sessions you have gone from “what is a socket?” to reading a complete, production-style async WebSocket client line by line. You now understand the layered stack — TCP under HTTP under the WebSocket upgrade, all driven by an event loop — and you have seen how that theory forces the shape of real code: static callbacks bridging C and C++, state carried in member flags because logic is spread across events, and careful handling of the unglamorous but vital cases — slow networks, dead peers, clean and unclean shutdowns, and re-entrant callbacks."
+    },
+    {
+     "kind": "paragraph",
+     "text": "If you can open downstream_client.hpp and, for any function, say what problem it solves and which flags it reads and writes, you have understood the library. That is the goal of Part 1 — and you are there."
+    },
+    {
+     "kind": "list-item",
+     "text": "Day 1 gave you the vocabulary: sockets, TCP, HTTP, WebSocket, the event loop."
+    },
+    {
+     "kind": "list-item",
+     "text": "Day 2 built the core: frames, masking, the handshake, sending and receiving."
+    },
+    {
+     "kind": "list-item",
+     "text": "Day 3 made it robust: backpressure, heartbeats, closing, force_close, and the thread_local trick."
+    }
+   ]
+  },
+  {
+   "id": "d3-doc-18",
+   "level": 2,
+   "heading": "Where Part 2 takes us (Days 4–7)",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Part 1 gave you one outbound client. Part 2 changes altitude: we put that client to work inside a real system built on the uWebSockets library — a Client → Bridge → Pod topology with two independent WebSocket legs sharing one event loop. The questions get bigger: not just ‘does this client work?’ but ‘does a two-leg system preserve meaning and lifecycle across both connections, and stay healthy under pressure?’"
+    },
+    {
+     "kind": "list-item",
+     "text": "Day 4 — The uWebSockets Server API & Bridge: register a uWS::App route, hold per-connection state, and relay messages across two legs."
+    },
+    {
+     "kind": "list-item",
+     "text": "Day 5 — Termination Semantics & Propagation: Close frames vs TCP FIN/RST vs process signals, and the 12-case lifecycle matrix."
+    },
+    {
+     "kind": "list-item",
+     "text": "Day 6 — Packet Traces & Silent-Offline Detection: read TCP/WebSocket evidence from captures and prove liveness with Ping/Pong."
+    },
+    {
+     "kind": "list-item",
+     "text": "Day 7 — Backpressure Policy & Production Readiness: bounded queues, drop/close policy, and the capstone design review."
+    },
+    {
+     "kind": "paragraph",
+     "text": "End of Part 1 — you can now read every line of the client. Next, Part 2 puts it inside a real system."
+    }
+   ]
+  }
+ ]
+}

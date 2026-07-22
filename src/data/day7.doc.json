@@ -1,0 +1,920 @@
+{
+ "day": 7,
+ "title": "",
+ "sections": [
+  {
+   "id": "d7-doc-intro",
+   "level": 1,
+   "heading": "Introduction",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "BUILDING RELIABLE WEBSOCKET SYSTEMS\nDay 7 — Backpressure Policy & Production Readiness\nBounded queues, drop/close behavior, evidence, and a capstone design review\nReading notes to accompany the lecture"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 7 of 7 · Part 2: uWebSockets & the production bridge · 90-minute session"
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-01",
+   "level": 1,
+   "heading": "How to use these notes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Day 7 closes the continuation by moving from lifecycle correctness to resource correctness. A connection can be alive and protocol-compliant yet still threaten the process if its peer consumes data too slowly. The bridge has two different control surfaces: built-in uWebSockets limits on the server leg and an explicit application queue policy on the low-level client leg."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "TODAY’S OUTCOME\nBy the end of the session you can select and defend a backpressure policy for both bridge legs, interpret SendStatus and buffered-amount evidence, run BP01–BP04, and produce a concrete WakeBridgeAI integration and regression checklist."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-02",
+   "level": 2,
+   "heading": "Learning objectives",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Explain how backpressure propagates from a slow receiver to application-owned memory."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Use maxBackpressure, closeOnBackpressureLimit, dropped, drain, and getBufferedAmount on uWebSockets."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Implement an equivalent pre-send limit around DownstreamClient's explicit output queue."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Interpret threshold overshoot and verify a true abortive close with packet evidence."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Separate evaluation-only fault controls from production changes and residual decisions."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-03",
+   "level": 1,
+   "heading": "Contents",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1. 1. The resource failure hidden inside a healthy connection"
+    },
+    {
+     "kind": "paragraph",
+     "text": "2. 2. Client-facing uWebSockets controls"
+    },
+    {
+     "kind": "paragraph",
+     "text": "3. 3. Pod-facing explicit queue policy"
+    },
+    {
+     "kind": "paragraph",
+     "text": "4. 4. Thresholds are not exact memory ceilings"
+    },
+    {
+     "kind": "paragraph",
+     "text": "5. 5. The four pressure cases"
+    },
+    {
+     "kind": "paragraph",
+     "text": "6. 6. Evidence and results"
+    },
+    {
+     "kind": "paragraph",
+     "text": "7. 7. Run the automated matrix"
+    },
+    {
+     "kind": "paragraph",
+     "text": "8. 8. Production decisions"
+    },
+    {
+     "kind": "paragraph",
+     "text": "9. 9. Capstone readiness review"
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-04",
+   "level": 1,
+   "heading": "1. The resource failure hidden inside a healthy connection",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Non-blocking send means ‘attempt or enqueue,’ not ‘wait until the peer consumes the bytes.’ When the receiver slows or stops reading, kernel buffers fill, then library or application queues grow. Without a bound, one connection can retain unbounded memory and destabilize the worker."
+    },
+    {
+     "kind": "paragraph",
+     "text": "SUCCESS: accepted without sustained queuing."
+    },
+    {
+     "kind": "paragraph",
+     "text": "BACKPRESSURE: accepted but buffered for later drain."
+    },
+    {
+     "kind": "paragraph",
+     "text": "DROPPED: rejected by the configured policy."
+    },
+    {
+     "kind": "paragraph",
+     "text": "getBufferedAmount(): current pending output known to the WebSocket implementation."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "DESIGN QUESTION\nA byte limit is incomplete without an action: when the limit is reached, do you drop messages and keep the session, or close the session to restore correctness and memory headroom?"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-05",
+   "level": 1,
+   "heading": "2. Client-facing uWebSockets controls",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Server-leg policy and observability"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       ".maxBackpressure = config.maxBackpressure,\n.closeOnBackpressureLimit = config.closeOnBackpressure,\n.dropped = [](auto *ws, std::string_view message, uWS::OpCode opcode) {\n    onClientDropped(ws, message, opcode);\n},\n.drain = [](auto *ws) { onClientDrain(ws); },"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "With closeOnBackpressureLimit false, limit-crossing sends are dropped while the connection remains available to drain. With it true, the first limit drop closes the connection. The dropped callback counts rejected messages; drain marks recovery when queued output clears."
+    },
+    {
+     "kind": "paragraph",
+     "text": "The return status must be recorded before code touches ws again, because the close-on-limit path may synchronously destroy the WebSocket and its user data. The evaluation returns immediately after SEND_DROPPED when automatic close is enabled."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-06",
+   "level": 1,
+   "heading": "3. Pod-facing explicit queue policy",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "uSockets provides the transport callbacks but no maxBackpressure option for the custom WebSocket client. DownstreamClient owns out_buffer_ and exposes getBufferedAmount(). The bridge therefore checks pending bytes before calling send."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Pre-send policy around the application-owned queue"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "const std::size_t before = data->pod->getBufferedAmount();\nif (config.podMaxBuffer > 0 && before >= config.podMaxBuffer) {\n    ++stats.podDropped;\n    if (config.podCloseOnLimit) {\n        data->podLimitClosed = true;\n        data->pod->force_close();\n    }\n    return;\n}\ndata->pod->send(message, opcode);"
+      ]
+     ]
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "API BOUNDARY\nDo not look for a uSockets setting that does not exist. The correct control point is the application queue that DownstreamClient owns."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-07",
+   "level": 1,
+   "heading": "4. Thresholds are not exact memory ceilings",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Both policies check before a send. If pending bytes are just below the threshold, one more accepted frame can push the queue above it. The next send observes the limit. The overshoot is therefore bounded by at least one frame plus framing and implementation overhead, not exactly zero."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Choose a threshold below the absolute memory budget."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Include maximum frame size and per-message overhead in headroom."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Record peak buffered amount, not only the configured threshold."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Test production-shaped frame distributions and concurrency, not just one synthetic connection."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-08",
+   "level": 1,
+   "heading": "5. The four pressure cases",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Case",
+       "Pressured leg",
+       "Policy",
+       "Required marker"
+      ],
+      [
+       "BP01",
+       "Proxy → Client",
+       "Drop, keep open",
+       "CLIENT_LIMIT_REACHED action=DROP_KEEP_OPEN"
+      ],
+      [
+       "BP02",
+       "Proxy → Client",
+       "Close",
+       "CLIENT_LIMIT_REACHED action=CLOSE"
+      ],
+      [
+       "BP03",
+       "Bridge → Pod",
+       "Drop, keep open",
+       "DOWNSTREAM_LIMIT_REACHED action=DROP_KEEP_OPEN"
+      ],
+      [
+       "BP04",
+       "Bridge → Pod",
+       "Abort",
+       "DOWNSTREAM_LIMIT_REACHED action=FORCE_CLOSE"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "pressure-download stops Client reads while the Pod emits a burst, stressing the uWebSockets server leg. pressure-upload sends a Client burst while the Pod pauses reads, stressing DownstreamClient's application queue."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-09",
+   "level": 1,
+   "heading": "6. Evidence and results",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The recorded evaluation reports all four backpressure cases passing. The downstream drop policy discarded 1,992 of 2,000 attempts while allowing the upload to finish. The downstream close policy stopped after one policy drop and one limit close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "BP04 originally showed delayed teardown with zero-window probes for about 11.36 seconds. Changing force_close to set SO_LINGER={1,0} before close produced an immediate Bridge-to-Pod RST at about 3.434 ms in the final capture. This is why callback completion alone was insufficient evidence."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "INTERPRETATION\nThe purpose of the numbers is not to promise identical counts on every host. They prove the selected policy executed, bounded continued work, and produced the required transport behavior in the accepted run."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-10",
+   "level": 1,
+   "heading": "7. Run the automated matrix",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Loopback automation"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "cd uwebsocket_api_evaluation\nbash build.sh\nbash run_backpressure_cases.sh\n\n# Optional overrides\nBRIDGE_PORT=19001 POD_PORT=19100 CLIENT_PORT=19002 \\\n  RESULT_DIR=results/day7 bash run_backpressure_cases.sh"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "The runner starts isolated loopback processes and exits on the first missing outcome."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Results are stored in a timestamped directory with component logs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Inspect non-zero drop counters and peak buffering, not only the pass banner."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For BP04, retain a packet capture proving the immediate RST when that transport contract matters."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-11",
+   "level": 1,
+   "heading": "8. Production decisions",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Carry into production",
+       "Keep evaluation-only"
+      ],
+      [
+       "Inline route liveness and pressure settings",
+       "Raw diagnostic Client modes"
+      ],
+      [
+       "Correct Close propagation and true force_close",
+       "Synthetic Pod bursts and paused reads"
+      ],
+      [
+       "Structured limit/close logging and counters",
+       "SIGUSR1 connection actions"
+      ],
+      [
+       "Selected buffer thresholds and action policy",
+       "Lab-specific fixed addresses and ports"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "A production choice must consider message criticality. Dropping may be acceptable for replaceable telemetry or latest-state updates, but dangerous for ordered commands. Closing makes loss explicit and lets a higher layer reconnect or retry, but can amplify churn under sustained overload."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-12",
+   "level": 1,
+   "heading": "9. Capstone readiness review",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Document a per-leg byte threshold, action, metric, log marker, and recovery behavior."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Verify graceful and abnormal propagation with the actual WakeBridgeAI worker."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Execute pending silent-offline Cases 13 and 14 and review their pcaps."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Test production frame sizes, retry logic, and concurrent connections."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Set alerts for drops, forced closes, pong timeouts, buffered peaks, and reconnect loops."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Record residual limitations: fragmentation, TLS path, compression, and test-environment differences as applicable."
+    },
+    {
+     "kind": "paragraph",
+     "text": "All code and expected outcomes in these continuation sessions are tied to the local uwebsocket_api_evaluation project: termination_server.cpp, termination_chain_bridge.cpp, termination_client.cpp, downstream_client.hpp, docs/RUNBOOK.md, and the shutdown_evaluation reports."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-13",
+   "level": 1,
+   "heading": "Detailed lecture walkthrough & practice",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "This companion section expands the visual deck into a repeatable reasoning method. Use it after the lecture to rehearse the sequence, decision boundary, and evidence on each content slide."
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-14",
+   "level": 2,
+   "heading": "How a slow peer becomes a memory problem",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Slow reader: consumes too slowly. Then consider TCP window: shrinks / zero. Next send: partial or unavailable."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with queue: pending bytes grow. Then consider policy: drop or close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain how a slow peer becomes a memory problem as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-15",
+   "level": 2,
+   "heading": "SendStatus is evidence",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with SUCCESS: Meaning: Accepted without sustained queue; What to record: success count. Then consider BACKPRESSURE: Meaning: Accepted and buffered; What to record: count + current/peak bytes."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with DROPPED: Meaning: Rejected by limit policy; What to record: drop count + configured action. Then consider DRAIN: Meaning: Buffered output cleared/reduced; What to record: drain count + recovery time."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain sendstatus is evidence as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-16",
+   "level": 2,
+   "heading": "Two legs, different control surfaces",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with Client-facing: Built-in maxBackpressure and close-on-limit. Then consider Pod-facing: Explicit pre-send check on DownstreamClient queue."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Observability: status, drops, drains, peak buffered bytes. Then consider Action: drop/keep-open or close/abort."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain two legs, different control surfaces as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-17",
+   "level": 2,
+   "heading": "Route-level pressure controls",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: .maxBackpressure = config.maxBackpressure,. Then consider Code line 2: .closeOnBackpressureLimit = config.closeOnBackpressure,. Next Code line 3: .dropped = [](auto *ws, std::string_view m, uWS::OpCode op) {. After that Code line 4: onClientDropped(ws, m, op);. Finally Code line 5: },. In parallel Reading cue: Drop/keep-open."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: • count rejection. Then consider Reading cue: • connection may drain. Next Reading cue: Close-on-limit. After that Reading cue: • first drop closes. Finally Reading cue: • return immediately."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain route-level pressure controls as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-18",
+   "level": 2,
+   "heading": "Drop and continue, or close?",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with DROP_KEEP_OPEN: Bound queue; Discard limit-crossing frames; Allow drain and future sends; Requires loss-tolerant semantics + metrics."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with CLOSE: Bound queue; End session at first limit drop; Makes failure explicit; Requires reconnect/retry policy."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain drop and continue, or close? as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-19",
+   "level": 2,
+   "heading": "Dropped and drain are state transitions",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Send: status returned. Then consider Queue: buffered grows."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Limit: drop or close. Then consider Drain: buffer clears."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain dropped and drain are state transitions as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-20",
+   "level": 2,
+   "heading": "Pre-send queue policy",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: size_t before = pod->getBufferedAmount();. Then consider Code line 2: if (podMaxBuffer > 0 && before >= podMaxBuffer) {. Next Code line 3: ++stats.podDropped;. After that Code line 4: if (podCloseOnLimit) {. Finally Code line 5: podLimitClosed = true;. In parallel Reading cue: Policy inputs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: • pending bytes. Then consider Reading cue: • max bytes. Next Reading cue: • close boolean. After that Reading cue: Evidence. Finally Reading cue: • attempts."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain pre-send queue policy as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-21",
+   "level": 2,
+   "heading": "Threshold versus hard ceiling",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with What the setting means: Check pending bytes before send; At/above threshold → apply policy; Simple, predictable control point."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with What it does not mean: Exact process-memory ceiling; Zero overshoot; Protection from all per-connection overhead."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain threshold versus hard ceiling as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-22",
+   "level": 2,
+   "heading": "Why force_close must produce RST now",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Limit: policy chooses abort. Then consider SO_LINGER: {1,0}."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Clear queue: abandon pending bytes. Then consider close: immediate TCP RST."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain why force_close must produce rst now as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-23",
+   "level": 2,
+   "heading": "The four backpressure cases",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with BP01: Leg: Proxy → Client; Action: Drop / keep open; Required marker: CLIENT_LIMIT_REACHED ... DROP_KEEP_OPEN. Then consider BP02: Leg: Proxy → Client; Action: Close; Required marker: CLIENT_LIMIT_REACHED ... CLOSE."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with BP03: Leg: Bridge → Pod; Action: Drop / keep open; Required marker: DOWNSTREAM_LIMIT_REACHED ... DROP_KEEP_OPEN. Then consider BP04: Leg: Bridge → Pod; Action: Force close; Required marker: DOWNSTREAM_LIMIT_REACHED ... FORCE_CLOSE."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain the four backpressure cases as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-24",
+   "level": 2,
+   "heading": "How the two stressors work",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with Download pressure: Pod generates burst; Bridge relays toward Client; Client stops reading; Stress: uWebSockets server queue."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Upload pressure: Client generates burst; Bridge relays toward Pod; Pod pauses reads; Stress: DownstreamClient queue."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain how the two stressors work as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-25",
+   "level": 2,
+   "heading": "Run the matrix",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: cd uwebsocket_api_evaluation. Then consider Code line 2: bash build.sh. Next Code line 3: bash run_backpressure_cases.sh. After that Code line 4: # optional isolation. Finally Code line 5: CLIENT_PORT=19002 \\. In parallel Reading cue: Verify."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: • expected marker. Then consider Reading cue: • non-zero drops. Next Reading cue: • final counters. After that Reading cue: • peak buffered. Finally Reading cue: • close/recovery."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain run the matrix as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-26",
+   "level": 2,
+   "heading": "What the accepted evidence showed",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with BP01–BP04: All four recorded policy cases passed.. Then consider BP03: 1,992 / 2,000 attempts dropped; flow completed.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with BP04 before: ≈11.36 s delayed teardown and zero-window probes.. Then consider BP04 after: Immediate RST observed at ≈3.434 ms.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain what the accepted evidence showed as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-27",
+   "level": 2,
+   "heading": "Production boundary",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with Route liveness + pressure settings: Evaluation-only: Raw diagnostic client modes. Then consider Close propagation + true force_close: Evaluation-only: Synthetic bursts / paused reads."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Structured counters and limit markers: Evaluation-only: SIGUSR1 connection actions. Then consider Chosen per-leg thresholds/actions: Evaluation-only: Lab addresses and fixed ports."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain production boundary as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-28",
+   "level": 2,
+   "heading": "Capstone readiness checklist",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: Execute and review Cases 13 and 14.. Then consider Checkpoint 2: Choose per-leg threshold + drop/close action from message semantics.. Next Checkpoint 3: Test real worker retry and shutdown behavior.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 4: Use production frame sizes and concurrent connections.. Then consider Checkpoint 5: Alert on drops, peak buffering, forced closes, pong timeouts, reconnect loops.. Next Checkpoint 6: Document residual limits and rollback criteria.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Treat a buffer limit as a policy boundary with four parts: the measured queue, the threshold, the action, and the evidence. A numeric setting by itself does not say whether data is dropped, whether the connection survives, or how operators learn that the limit was crossed. Those decisions must follow message semantics rather than a generic preference."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Always compare the configured threshold with observed peak buffering and maximum frame size. Pre-send checks can accept one final frame below the threshold and overshoot it. At production scale, multiply the per-connection headroom by concurrent connections and include retry or reconnect behavior, because a protective close can create a new load pattern elsewhere."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain capstone readiness checklist as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7-doc-29",
+   "level": 1,
+   "heading": "Session recap",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Backpressure is a resource and correctness policy, not merely a slow-send callback."
+    },
+    {
+     "kind": "paragraph",
+     "text": "uWebSockets supplies server-leg limits; the custom uSockets client requires an application queue policy."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Pre-send checks can overshoot by one accepted frame, so thresholds need headroom."
+    },
+    {
+     "kind": "paragraph",
+     "text": "BP01–BP04 prove drop/keep-open and close/abort behavior on both bridge legs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Production readiness remains conditional on silent-offline evidence and production-shaped integration testing."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "NEXT STEP\nThe continuation is complete. The next useful artifact is not another lecture: it is the executed Case 13/14 evidence review and a WakeBridgeAI-specific integration regression report using the policies selected in the capstone."
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1166 @@
+{
+ "day": 1,
+ "title": "Day 1 — Foundations",
+ "subtitle": "Networks, TCP, HTTP, WebSocket & the Event Loop",
+ "targetMinutes": 90,
+ "wpm": 130,
+ "totalSeconds": 5369.91,
+ "segments": [
+  {
+   "kind": "slide",
+   "slideNumber": 1,
+   "slideTitle": "Cover — Day 1: Foundations",
+   "cueSeconds": 0,
+   "cues": [
+    "Open on the title slide. Warm, relaxed — wait for the room to settle before you start."
+   ],
+   "paragraphs": [
+    {
+     "text": "Alright — welcome, everyone. I'm really glad you're here. This is Day 1 of a seven-day course, and over the first three days — Part 1 — we're going to do something that sounds intimidating on the surface and turns out to be completely approachable: we are going to read, and genuinely understand, a real piece of networking code. Not a toy example — a real one. It's a WebSocket client — a program that holds a live, two-way conversation with a server — and it's built from very low-level parts, directly on top of a small, fast library called uSockets.",
+     "pauseAfter": false,
+     "id": "d1-seg01-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 101,
+     "durationSeconds": 47.3,
+     "startSeconds": 0.0
+    },
+    {
+     "text": "Now, let me set your expectations, because I think that's the kindest thing I can do at the start of something like this. If I put that code on the screen right now, some of you would see a wall of symbols, curly braces, and strange abbreviations, and a little voice in your head would say ‘I am never going to understand this.’ I want to speak directly to that voice. You are going to understand it. By the end of Day 3, you'll be able to open that file, put your finger on any function in it, and say — out loud, confidently — ‘I know what this does, and I know why it's written this way.’ That's the whole promise of this course. That's the destination.",
+     "pauseAfter": false,
+     "id": "d1-seg01-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 128,
+     "durationSeconds": 59.95,
+     "startSeconds": 47.3
+    },
+    {
+     "text": "And here's how we're going to get there, which might surprise you. Today — Day 1 — we are not going to look at a single line of that code. I really mean that. Not one line. Because here's the truth about that file: it isn't actually one big, scary thing. It's a stack of four simpler ideas, piled neatly on top of each other. And if you understand those four ideas first, then the code stops being a wall of symbols and becomes something almost boring — it becomes just those four ideas, written down.",
+     "pauseAfter": false,
+     "id": "d1-seg01-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 96,
+     "durationSeconds": 44.96,
+     "startSeconds": 107.25
+    },
+    {
+     "text": "So today is entirely about building that mental picture. We're going to answer four questions, from the ground up. Number one: how do two programs actually talk to each other across a network? What's really happening when your phone talks to a server? Number two: what is HTTP — the thing your web browser is using every second of every day? Number three: what is a WebSocket, and — just as important — why does it even exist? What problem was so annoying that somebody invented a whole new thing to fix it? And number four: what on earth is an ‘event loop’, and why does almost every high-performance network program in the world use one?",
+     "pauseAfter": false,
+     "id": "d1-seg01-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 116,
+     "durationSeconds": 54.33,
+     "startSeconds": 152.21
+    },
+    {
+     "text": "Get those four ideas today, and Day 2 and Day 3 become genuinely easy — I'd even say fun. And I want to stress: I'm assuming zero networking knowledge. If you've never thought about how the internet works under the hood, you are exactly the person this session is designed for. We start at the very bottom, and we climb up together, one comfortable step at a time.",
+     "pauseAfter": true,
+     "id": "d1-seg01-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 68,
+     "durationSeconds": 33.47,
+     "startSeconds": 206.53
+    }
+   ],
+   "id": "d1-seg01",
+   "slideImage": "slides/day1/slide-01.png",
+   "startSeconds": 0.0,
+   "durationSeconds": 240.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 2,
+   "slideTitle": "Section 1 — The big picture",
+   "cueSeconds": 240,
+   "cues": [
+    "Click to the Section 1 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "So let's start with the big picture — what are we actually building, and why on earth am I insisting we build our understanding from the bottom up instead of just diving into the code? Give me two minutes and I think the reason will be obvious.",
+     "pauseAfter": false,
+     "id": "d1-seg02-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 47,
+     "durationSeconds": 60.0,
+     "startSeconds": 240.0
+    }
+   ],
+   "id": "d1-seg02",
+   "slideImage": "slides/day1/slide-02.png",
+   "startSeconds": 240.0,
+   "durationSeconds": 60.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 3,
+   "slideTitle": "A WebSocket is a stack of simpler ideas",
+   "cueSeconds": 300,
+   "cues": [
+    "Click to the bullet list. Reveal or walk down the four items one at a time as you speak."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let me paint you a picture of the kind of program we're building toward. Imagine you're writing software that needs to have a genuine, live conversation with another program somewhere out on the internet. Think about a chat app — when your friend types something, it appears on your screen instantly, without you doing anything. Or a live sports score that ticks up the moment a goal is scored. Or a trading screen where prices flicker in real time. Or, in the actual case this code was written for, a bridge that sits in front of a backend service and shuttles messages back and forth the instant they arrive.",
+     "pauseAfter": false,
+     "id": "d1-seg03-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 109,
+     "durationSeconds": 49.17,
+     "startSeconds": 300.0
+    },
+    {
+     "text": "All of those share three requirements. The connection needs to stay open for a long time — you don't want to reconnect for every little update. Either side needs to be able to speak first — the server can't just sit there mutely waiting to be asked. And messages need to arrive in order and intact. That combination — long-lived, two-way, reliable — that's a WebSocket. And the file we're going to study is one end of that conversation: the client end. The part that dials out and starts the connection.",
+     "pauseAfter": false,
+     "id": "d1-seg03-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "polling-vs-push",
+      "step": 0
+     },
+     "words": 91,
+     "durationSeconds": 41.05,
+     "startSeconds": 349.17
+    },
+    {
+     "text": "Now here's the single most useful idea on this entire slide, and it's the mental scaffold for the whole course. A WebSocket is not one magical thing. It's a stack. Layers. Each one sitting on top of the layer below, each one solving one specific problem, and each one — on its own — pretty simple to understand.",
+     "pauseAfter": false,
+     "id": "d1-seg03-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 58,
+     "durationSeconds": 26.17,
+     "startSeconds": 390.23
+    },
+    {
+     "text": "Let me walk you up the stack. At the very bottom, we have a network socket carrying something called a TCP byte stream. Don't worry about the words yet — just picture the raw pipe. Bytes going in one end, coming out the other. That's the foundation everything else stands on. Then, one layer up, we have HTTP — and yes, this is the exact same HTTP your browser uses to load web pages. We're going to use it, but only once, right at the very start, just to get things going. Then comes a clever little trick — a special HTTP message called an Upgrade — that takes that ordinary connection and transforms it into a WebSocket, without hanging up and redialing. And finally, wrapping around all of it, holding the whole thing together, is the event loop — a single thread that runs the show by calling little functions called ‘callbacks’ whenever something interesting happens.",
+     "pauseAfter": false,
+     "id": "d1-seg03-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 157,
+     "durationSeconds": 70.83,
+     "startSeconds": 416.39
+    },
+    {
+     "text": "So that's our climb. Socket, then HTTP, then the Upgrade, then the event loop. Four rungs. We're going to go up them one at a time, starting at the very bottom rung. And here's the payoff I want you holding onto: by the time we reach the top of this ladder — which happens on Day 3 — you will be able to read every line of that client file. So don't think of today as ‘the boring theory before the real stuff.’ Today is the real stuff. Everything else is just these ideas made concrete. Okay — let's step onto the bottom rung. How do two programs even talk to each other in the first place?",
+     "pauseAfter": false,
+     "id": "d1-seg03-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 0
+     },
+     "words": 117,
+     "durationSeconds": 52.78,
+     "startSeconds": 487.22
+    }
+   ],
+   "id": "d1-seg03",
+   "slideImage": "slides/day1/slide-03.png",
+   "startSeconds": 300.0,
+   "durationSeconds": 240.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 4,
+   "slideTitle": "Section 2 — How two programs talk",
+   "cueSeconds": 540,
+   "cues": [
+    "Click to the Section 2 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section two. The very bottom of the stack. How do two programs — maybe running on two machines on opposite sides of the planet — actually exchange information? What's really going on down there?",
+     "pauseAfter": false,
+     "id": "d1-seg04-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 34,
+     "durationSeconds": 30.0,
+     "startSeconds": 540.0
+    }
+   ],
+   "id": "d1-seg04",
+   "slideImage": "slides/day1/slide-04.png",
+   "startSeconds": 540.0,
+   "durationSeconds": 30.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 5,
+   "slideTitle": "Sockets, IP addresses & ports",
+   "cueSeconds": 570,
+   "cues": [
+    "Click to the sockets diagram. Point at the two boxes, then the pipe between them."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the picture, and it's a friendly one. On the left, your program — we'll call it the client. On the right, the server — the service you're trying to reach. And for these two to talk, each of them opens something called a socket.",
+     "pauseAfter": false,
+     "id": "d1-seg05-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 45,
+     "durationSeconds": 32.45,
+     "startSeconds": 570.0
+    },
+    {
+     "text": "So what is a socket? Let me give you the mental model that I think is the most helpful, and it's this: a socket is your program's handle onto the network, and it behaves an awful lot like a file. Think about how you work with a file — you open it, you write some bytes into it, you read some bytes out of it, you close it. A socket is almost exactly the same. You write bytes into it, and those bytes travel across the network and come out the other end at the other program. You read bytes out of it, and that's data the other side sent to you. That's the whole concept. A socket is a thing you read bytes from and write bytes to. If you're comfortable with the idea of a file, you're already comfortable with the idea of a socket.",
+     "pauseAfter": false,
+     "id": "d1-seg05-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "socket-pipe",
+      "step": 0
+     },
+     "words": 147,
+     "durationSeconds": 106.01,
+     "startSeconds": 602.45
+    },
+    {
+     "text": "Now, one problem. If I want to send data, I can't just shout it into the void. I need to address it — I need to say precisely which program, on precisely which machine, I want to talk to. And that takes two numbers. Watch the diagram. The first number is the IP address. Think of that as the street address of the machine. Every machine reachable on a network has one. The second number is the port. And I like to think of the port as the apartment number — it says which specific program on that machine I'm trying to reach. Because one machine might be running dozens of programs at once. The IP gets you to the right building; the port gets you to the right door inside it.",
+     "pauseAfter": false,
+     "id": "d1-seg05-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "socket-pipe",
+      "step": 1
+     },
+     "words": 132,
+     "durationSeconds": 95.19,
+     "startSeconds": 708.46
+    },
+    {
+     "text": "You can see both on the slide. The client has an IP address and a port. The server has its own IP address and port. Now, some ports are famous, almost like well-known phone numbers. Port 80 is where plain, unencrypted web traffic usually lives. Port 443 is where secure web traffic — the ‘https’ you see in your browser — usually lives. Servers tend to sit and listen on these well-known ports so that clients know where to find them. Your own program's port, on the client side, is usually just picked automatically by your operating system — some random free number — and honestly you rarely need to care what it is. It's like the return address on an envelope: it gets filled in, and the reply finds its way back.",
+     "pauseAfter": false,
+     "id": "d1-seg05-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "socket-pipe",
+      "step": 2
+     },
+     "words": 133,
+     "durationSeconds": 95.91,
+     "startSeconds": 803.65
+    },
+    {
+     "text": "So here's the mental model to lock in from this slide: a connection is a pipe that joins two sockets, and each socket is named by an IP address plus a port. Bytes flow through that pipe, in both directions. That's it. That's the bottom of the stack.",
+     "pauseAfter": false,
+     "id": "d1-seg05-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "socket-pipe",
+      "step": 3
+     },
+     "words": 48,
+     "durationSeconds": 34.62,
+     "startSeconds": 899.57
+    },
+    {
+     "text": "And I can't resist giving you the very first thread that connects this diagram to the actual code we'll read. When you create one of these WebSocket clients in the real file, you hand it — guess what — exactly this information. A host, which is the address of who to reach. A port. A path. And there's even an optional setting for which of your machine's network cards to send from, if the machine has several. So this diagram is not some abstract textbook thing. It is, quite literally, the list of arguments that the client's constructor asks you for. When you see that constructor on Day 2, I want this picture to pop back into your head.",
+     "pauseAfter": false,
+     "id": "d1-seg05-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "socket-pipe",
+      "step": 4
+     },
+     "words": 119,
+     "durationSeconds": 85.82,
+     "startSeconds": 934.18
+    }
+   ],
+   "id": "d1-seg05",
+   "slideImage": "slides/day1/slide-05.png",
+   "startSeconds": 570.0,
+   "durationSeconds": 450.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 6,
+   "slideTitle": "The TCP 3-way handshake",
+   "cueSeconds": 1020,
+   "cues": [
+    "Click to the handshake diagram. Trace the three arrows top-to-bottom as you narrate each."
+   ],
+   "paragraphs": [
+    {
+     "text": "Okay. We've got sockets, and we've got addresses so they can find each other. But there's a step I glossed over. Before any real data can flow between two sockets, the two sides have to formally agree to talk. They perform a quick little greeting ritual, and it has a name that sounds fancy but is genuinely simple: the three-way handshake. Three little messages. Let's watch them.",
+     "pauseAfter": false,
+     "id": "d1-seg06-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 67,
+     "durationSeconds": 50.52,
+     "startSeconds": 1020.0
+    },
+    {
+     "text": "First, the client sends a message called SYN. Now SYN is short for ‘synchronize’, but I want you to just read it as the client saying: ‘Hi there — can we talk? And by the way, here's a starting number I'm going to use to help us keep our bytes in the right order.’ That last part matters — both sides pick a starting number so that, later, they can always tell which byte is which and catch anything that arrives out of order.",
+     "pauseAfter": false,
+     "id": "d1-seg06-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "tcp-handshake",
+      "step": 0
+     },
+     "words": 84,
+     "durationSeconds": 63.34,
+     "startSeconds": 1070.52
+    },
+    {
+     "text": "Second, the server answers with a message called SYN-ACK. That's two things bundled together: an acknowledgement — ‘ACK’, meaning ‘yes, I heard you’ — plus its own SYN. So the server is saying: ‘Got your hello, I'm in — and here's my starting number too.’",
+     "pauseAfter": false,
+     "id": "d1-seg06-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "tcp-handshake",
+      "step": 1
+     },
+     "words": 45,
+     "durationSeconds": 33.93,
+     "startSeconds": 1133.86
+    },
+    {
+     "text": "And third, the client sends back an ACK: ‘Perfect. I heard your number. Let's go.’ And that's it. SYN, SYN-ACK, ACK — three messages, back, forth, back. And now, and only now, the connection is officially established, and real, useful data can start flowing through the pipe in both directions.",
+     "pauseAfter": false,
+     "id": "d1-seg06-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "tcp-handshake",
+      "step": 2
+     },
+     "words": 50,
+     "durationSeconds": 37.7,
+     "startSeconds": 1167.79
+    },
+    {
+     "text": "Now, why am I bothering to show you this in detail? Two reasons, and the second one is the important one. The first reason is just so that ‘establishing a connection’ isn't some black box in your mind — it's just this friendly little three-step hello. But the second reason, the one I really want you to take away, is about who does the work.",
+     "pauseAfter": false,
+     "id": "d1-seg06-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 65,
+     "durationSeconds": 49.01,
+     "startSeconds": 1205.49
+    },
+    {
+     "text": "In our code, you will never see these SYN and ACK messages. You'll never write them, you'll never handle them. Instead, you'll call a function named connect, and the uSockets library performs this entire dance for you, silently, in the background. And here's the fascinating part — the part that's a little different from ordinary programming. When the handshake finishes, uSockets does not hand you back a result the way a normal function would. Instead, it calls you back. When the connection becomes ready, uSockets reaches into our code and runs a function of ours — you'll literally see it, it's called cb_open, ‘cb’ for callback. And if the handshake fails — nobody was home, or the address was wrong — it runs a different function of ours, called cb_connect_err.",
+     "pauseAfter": false,
+     "id": "d1-seg06-p06",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d1-doc-06"
+     },
+     "words": 130,
+     "durationSeconds": 98.03,
+     "startSeconds": 1254.51
+    },
+    {
+     "text": "I'm flagging this now because it's your very first encounter with the single most important style in this whole program. We do not sit and wait for things to happen. Instead, we hand the library a set of little functions, and we say ‘call this one when the connection opens, call that one if it fails,’ and then we let go. The library calls them for us, at the right moment. If that feels slightly upside-down right now, that's completely normal — it clicks into place when we get to the event loop at the end of today. For now, just plant the seed: connect starts the handshake, and a callback tells us how it went.",
+     "pauseAfter": false,
+     "id": "d1-seg06-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 116,
+     "durationSeconds": 87.47,
+     "startSeconds": 1352.53
+    }
+   ],
+   "id": "d1-seg06",
+   "slideImage": "slides/day1/slide-06.png",
+   "startSeconds": 1020.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 7,
+   "slideTitle": "Takeaway — bytes, not messages",
+   "cueSeconds": 1440,
+   "cues": [
+    "Click to the dark takeaway slide. Slow right down — this is the single most important idea of the day."
+   ],
+   "paragraphs": [
+    {
+     "text": "Okay. I need everyone's full attention for the next couple of minutes, because this slide — this one right here — is, no exaggeration, the most important idea of the entire day. If you forget everything else from Day 1 and remember only this one sentence, I'll consider today a success. So put your pen down, look up here, and let this one really sink in.",
+     "pauseAfter": false,
+     "id": "d1-seg07-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 66,
+     "durationSeconds": 42.09,
+     "startSeconds": 1440.0
+    },
+    {
+     "text": "Here it is. TCP — that reliable pipe we just built with the handshake — gives you a stream of bytes. It does not give you a stream of messages. And I know that sounds like a tiny, pedantic distinction, but it is the root cause of an enormous amount of what we're going to study, so let me make it concrete.",
+     "pauseAfter": false,
+     "id": "d1-seg07-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "byte-stream",
+      "step": 0
+     },
+     "words": 62,
+     "durationSeconds": 39.54,
+     "startSeconds": 1482.09
+    },
+    {
+     "text": "Picture this. The program on the other end of the pipe sends you the word ‘HELLO’. And then, a moment later, it sends you the word ‘WORLD’. Two separate sends, in the code, on their side. Now — what do you receive on your end? Your intuition says: well, obviously, I receive ‘HELLO’, and then I receive ‘WORLD’. Two neat, separate pieces, just like they were sent. Right? That feels obvious.",
+     "pauseAfter": false,
+     "id": "d1-seg07-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 71,
+     "durationSeconds": 45.28,
+     "startSeconds": 1521.63
+    },
+    {
+     "text": "But TCP makes no such promise. None. What TCP guarantees is only this: that every byte you sent will arrive, in the correct order, with nothing lost and nothing duplicated. That's a wonderful, powerful guarantee — but notice what's missing from it. It says nothing about grouping. So on your end, you might receive ‘HELLOWORLD’, all mashed together in one lump. Or you might receive ‘HEL’, and then a moment later ‘LOWORLD’. Or you might get it one single byte at a time. All of those are perfectly legal as far as TCP is concerned. TCP is like a firehose of correct bytes — but it has absolutely no idea, and no interest in, where one of your messages ends and the next one begins.",
+     "pauseAfter": false,
+     "id": "d1-seg07-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "byte-stream",
+      "step": 0
+     },
+     "words": 125,
+     "durationSeconds": 79.72,
+     "startSeconds": 1566.92
+    },
+    {
+     "text": "So let me ask you the obvious question: if TCP won't tell us where the message boundaries are, then whose job is it to figure that out? Whose job is it to know that ‘HELLO’ is one complete message and ‘WORLD’ is another? And the answer is: it's our job. The program's job. Nobody else is going to do it for us.",
+     "pauseAfter": false,
+     "id": "d1-seg07-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 62,
+     "durationSeconds": 39.54,
+     "startSeconds": 1646.64
+    },
+    {
+     "text": "And this single fact — this one realization — is the seed from which so much of our code grows. It is the reason the WebSocket protocol wraps every single message in a little envelope called a frame, which tells the receiver exactly how many bytes are in this message. We'll meet frames in loving detail on Day 2. It's the reason our client keeps a receiving buffer — a place to pile up bytes as they trickle in. And it's the reason there's a function in our client whose entire job is to sit in a loop and carefully carve complete messages back out of that pile of bytes. That whole function only exists because of the sentence on this slide.",
+     "pauseAfter": false,
+     "id": "d1-seg07-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "byte-stream",
+      "step": 0
+     },
+     "words": 122,
+     "durationSeconds": 77.81,
+     "startSeconds": 1686.18
+    },
+    {
+     "text": "So — say it with me, in your head, one more time. TCP gives you bytes, not messages. Boundaries are our problem to solve. Everything downstream flows from that. Okay. Deep breath. That was the heavy one. It gets lighter from here — let's talk about something you already use every single day.",
+     "pauseAfter": true,
+     "id": "d1-seg07-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "byte-stream",
+      "step": 1
+     },
+     "words": 53,
+     "durationSeconds": 36.01,
+     "startSeconds": 1763.99
+    }
+   ],
+   "id": "d1-seg07",
+   "slideImage": "slides/day1/slide-07.png",
+   "startSeconds": 1440.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 8,
+   "slideTitle": "Section 3 — HTTP",
+   "cueSeconds": 1800,
+   "cues": [
+    "Click to the Section 3 divider. Shift to a lighter, familiar tone — this is something they've used."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section three. So — we can move bytes reliably across a pipe. Great. But bytes alone aren't a conversation. We need a language — an agreed-upon set of rules for what those bytes mean. And the most famous language on the entire internet is one you have personally used thousands of times, probably without ever thinking about it: HTTP.",
+     "pauseAfter": false,
+     "id": "d1-seg08-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 59,
+     "durationSeconds": 30.0,
+     "startSeconds": 1800.0
+    }
+   ],
+   "id": "d1-seg08",
+   "slideImage": "slides/day1/slide-08.png",
+   "startSeconds": 1800.0,
+   "durationSeconds": 30.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 9,
+   "slideTitle": "Plain HTTP: ask, then answer",
+   "cueSeconds": 1830,
+   "cues": [
+    "Click to the HTTP request/response diagram. Point at the request arrow, then the response arrow."
+   ],
+   "paragraphs": [
+    {
+     "text": "HTTP stands for HyperText Transfer Protocol — that's the ‘http’ at the front of every web address you've ever typed. And honestly, the core idea is beautifully, refreshingly simple. The client sends a request. The server sends back exactly one response. And then — in the classic version — that little exchange is finished, done, over. The client always speaks first. The server only ever answers; it never speaks on its own. It's very much like raising your hand in a lecture, asking one question, and getting one answer back. Polite, orderly, one-at-a-time.",
+     "pauseAfter": false,
+     "id": "d1-seg09-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 93,
+     "durationSeconds": 100.12,
+     "startSeconds": 1830.0
+    },
+    {
+     "text": "Let me show you what a request actually looks like, because it's less mysterious than you'd think — it's just plain text lines. Look at the diagram. The very first line has three parts: a method, a path, and a version. The method is the verb — the most common one is ‘GET’, which simply means ‘please give me’. The path is what you want — like ‘slash index dot html’. So ‘GET slash index dot html’ is literally the client saying ‘please give me the file at this location.’ After that first line come the headers — and a header is just a ‘name colon value’ pair carrying a little piece of extra information. For instance, a ‘Host’ header telling the server which website you're actually asking about, since one server might host many.",
+     "pauseAfter": false,
+     "id": "d1-seg09-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 135,
+     "durationSeconds": 145.33,
+     "startSeconds": 1930.12
+    },
+    {
+     "text": "And then — this detail is going to matter later, so tuck it away — after all the headers, there's a single blank line. That blank line is HTTP's way of saying ‘okay, I'm finished with the headers now.’ It's a separator. Remember that blank line; it comes back in a very important way when we get to WebSockets.",
+     "pauseAfter": false,
+     "id": "d1-seg09-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 1
+     },
+     "words": 59,
+     "durationSeconds": 63.52,
+     "startSeconds": 2075.45
+    },
+    {
+     "text": "The server's reply has the exact same shape, just flipped. It starts with a status line — and you've all seen the most famous one, ‘200 OK’, which is the server cheerfully saying ‘all good, here's what you asked for.’ Then come its own headers, then a blank line, and then the actual content — the web page, the image, whatever you requested.",
+     "pauseAfter": false,
+     "id": "d1-seg09-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 2
+     },
+     "words": 63,
+     "durationSeconds": 67.82,
+     "startSeconds": 2138.97
+    },
+    {
+     "text": "So that's HTTP in a nutshell: a polite, turn-taking conversation. You ask, it answers, you're done. And for loading web pages, this is honestly perfect. It's simple, it's robust, it scales beautifully. But — and this is the whole reason we're here — it has one deep limitation. And that single limitation is the entire reason somebody had to invent WebSockets. Let's go look at exactly what's wrong.",
+     "pauseAfter": false,
+     "id": "d1-seg09-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 68,
+     "durationSeconds": 73.21,
+     "startSeconds": 2206.79
+    }
+   ],
+   "id": "d1-seg09",
+   "slideImage": "slides/day1/slide-09.png",
+   "startSeconds": 1830.0,
+   "durationSeconds": 450.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 10,
+   "slideTitle": "Why WebSocket exists: no more polling",
+   "cueSeconds": 2280,
+   "cues": [
+    "Click to the polling-vs-websocket comparison. Point at the left panel first, then the right."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the limitation, and once you see it, you can't un-see it. In plain HTTP, the server can only ever answer. It is structurally incapable of speaking first. It cannot tap you on the shoulder. It cannot say ‘hey — something just changed, you'll want to know about this.’ It has to sit there, mute, until the client asks it something. The server has no voice of its own.",
+     "pauseAfter": false,
+     "id": "d1-seg10-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 69,
+     "durationSeconds": 62.06,
+     "startSeconds": 2280.0
+    },
+    {
+     "text": "So put yourself in the shoes of someone building something live. A chat app. A live score. A ‘someone just liked your post’ notification. How does your app find out the moment something new happens on the server? With plain HTTP, you have exactly one option, and it's not a good one: you have to keep asking. ‘Anything new? … Anything new yet? … How about now? … Now?’ Look at the left side of this slide — that's the client, over and over, asking the same question, and hearing back ‘nope … nope … nope …’ and then, finally, once in a while, ‘yes!’.",
+     "pauseAfter": false,
+     "id": "d1-seg10-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "polling-vs-push",
+      "step": 0
+     },
+     "words": 105,
+     "durationSeconds": 94.43,
+     "startSeconds": 2342.06
+    },
+    {
+     "text": "This pattern has a name. It's called polling. And it's bad in two distinct ways, both of which matter. First, it's enormously wasteful. You might fire off a hundred requests just to get one answer that's actually useful — that's ninety-nine pointless round-trips, burning network, burning server capacity, burning battery on a phone. And second, even when it works, you're always a step behind reality. Because you only find out about a change on your next poll. If something happened one second after you last asked, and you ask every ten seconds, you're nine seconds late to your own party. For a chat app, that's the difference between a real conversation and a frustrating one.",
+     "pauseAfter": false,
+     "id": "d1-seg10-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "polling-vs-push",
+      "step": 1
+     },
+     "words": 115,
+     "durationSeconds": 103.43,
+     "startSeconds": 2436.49
+    },
+    {
+     "text": "Now — look at the right side of the slide. This is what we actually want. A connection that stays open. Over which the server can push data to you the very instant it has something to say — no asking required. And over which either side can speak at any moment, in either direction, at the same time even. No more knocking on the door every ten seconds hoping someone's home. The door stays open, and either of you can call through it whenever you like.",
+     "pauseAfter": false,
+     "id": "d1-seg10-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "polling-vs-push",
+      "step": 2
+     },
+     "words": 87,
+     "durationSeconds": 78.24,
+     "startSeconds": 2539.91
+    },
+    {
+     "text": "That — exactly that — is what a WebSocket delivers. It solves the one thing plain HTTP fundamentally cannot do. And here's the genuinely elegant part, the part I find kind of beautiful: to start a WebSocket, we don't throw HTTP away and invent something totally new from scratch. We reuse it. A WebSocket bootstraps itself using a single, ordinary HTTP request — the very thing we just learned about. So all that HTTP knowledge you just picked up? You're about to use it immediately. Let's see how the trick works.",
+     "pauseAfter": false,
+     "id": "d1-seg10-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 91,
+     "durationSeconds": 81.84,
+     "startSeconds": 2618.16
+    }
+   ],
+   "id": "d1-seg10",
+   "slideImage": "slides/day1/slide-10.png",
+   "startSeconds": 2280.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 11,
+   "slideTitle": "Section 4 — WebSocket",
+   "cueSeconds": 2700,
+   "cues": [
+    "Click to the Section 4 divider. This is roughly the halfway point — a good spot for a short breath, a sip of water, or a quick stretch if the room needs it."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section four — and this is the star of the whole show. The WebSocket itself: one persistent, two-way channel. We're right around the halfway mark, by the way, so if you need to shift in your seat or take a sip of water, now's a good moment. Ready? Here's the clever bit: a WebSocket doesn't replace HTTP to get going. It literally begins its life as an HTTP request, and then transforms.",
+     "pauseAfter": false,
+     "id": "d1-seg11-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 72,
+     "durationSeconds": 60.0,
+     "startSeconds": 2700.0
+    }
+   ],
+   "id": "d1-seg11",
+   "slideImage": "slides/day1/slide-11.png",
+   "startSeconds": 2700.0,
+   "durationSeconds": 60.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 12,
+   "slideTitle": "The Upgrade handshake",
+   "cueSeconds": 2760,
+   "cues": [
+    "Click to the upgrade diagram. Trace: request going up, the 101 coming back, then the pipe 'becoming' a WebSocket."
+   ],
+   "paragraphs": [
+    {
+     "text": "So how, exactly, do we turn an ordinary HTTP connection into a WebSocket? Here's the move, and watch the diagram as I describe it. We send a request that, at first glance, looks completely normal — it's a GET request, just like we saw a minute ago. But we sprinkle into it a few special headers that, in effect, politely ask the server: ‘Hey — instead of a normal reply, would you be willing to switch protocols and turn this into a WebSocket?’",
+     "pauseAfter": false,
+     "id": "d1-seg12-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 83,
+     "durationSeconds": 93.77,
+     "startSeconds": 2760.0
+    },
+    {
+     "text": "The two most important of those special headers are named Upgrade, with the value ‘websocket’, and Connection, with the value ‘Upgrade’. Together they're the client raising its hand and saying ‘I'd like to upgrade this connection, please.’ There are a couple of other headers that come along for the ride, and we'll look at one of them on the very next slide because it teaches a lovely concept.",
+     "pauseAfter": false,
+     "id": "d1-seg12-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 0
+     },
+     "words": 68,
+     "durationSeconds": 76.82,
+     "startSeconds": 2853.77
+    },
+    {
+     "text": "Now — if the server is willing and knows how to speak WebSocket, it sends back a very special kind of response. Not the ordinary ‘200 OK’ we saw before. It sends back the status ‘101 Switching Protocols’. And that number, 101, is the magic word here. It means: ‘Yes. Agreed. From this exact moment forward, you and I stop speaking HTTP on this connection, and we start speaking WebSocket instead.’",
+     "pauseAfter": false,
+     "id": "d1-seg12-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 1
+     },
+     "words": 71,
+     "durationSeconds": 80.21,
+     "startSeconds": 2930.59
+    },
+    {
+     "text": "And here's the part I really want to land — look carefully at the diagram. This whole transformation happens on the same TCP connection. We do not hang up and dial again. We don't open a second pipe. The very same pipe that a second ago was carrying an HTTP request is now, after that 101, a full-duplex WebSocket — a channel where either side can send a message whenever it wants. It's like the connection went through a costume change without ever leaving the stage. Same physical connection, brand-new set of rules.",
+     "pauseAfter": false,
+     "id": "d1-seg12-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 2
+     },
+     "words": 93,
+     "durationSeconds": 105.06,
+     "startSeconds": 3010.79
+    },
+    {
+     "text": "And let me hand you the next breadcrumb toward the real code, because you're accumulating a nice little trail of them. In our client, this exact request — with all its special headers — gets built by a function called upgrade_request. Once that request is sent out, the client reads whatever the server sends back and watches for two tell-tale signs that the upgrade actually succeeded. Sign number one: the number 101 somewhere in the response. And sign number two — remember what I told you to tuck away? — that blank line that marks the end of the headers. There's a small helper function called check_101 whose entire job is to look for exactly those two things: a 101, and a completed set of headers. Only when it sees both does the client declare the handshake done and flip into WebSocket mode. When you meet check_101 on Day 2, you'll know precisely what those two conditions are and why both are needed.",
+     "pauseAfter": false,
+     "id": "d1-seg12-p05",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d1-doc-10"
+     },
+     "words": 163,
+     "durationSeconds": 184.14,
+     "startSeconds": 3115.86
+    }
+   ],
+   "id": "d1-seg12",
+   "slideImage": "slides/day1/slide-12.png",
+   "startSeconds": 2760.0,
+   "durationSeconds": 540.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 13,
+   "slideTitle": "The handshake key: bytes → Base64",
+   "cueSeconds": 3300,
+   "cues": [
+    "Click to the Base64 diagram."
+   ],
+   "paragraphs": [
+    {
+     "text": "So, one of those special headers I breezed past is worth stopping on properly, because it teaches a concept you'll bump into again and again in your career, well beyond WebSockets. The header is called the Sec-WebSocket-Key, and it begins life as just sixteen random bytes. Random raw data — no meaning, just sixteen bytes of noise. Its purpose is essentially a little handshake challenge: the client generates this random value, sends it, and the server does a specific calculation with it and sends back a matching value, which proves to the client ‘yes, I really am a proper WebSocket server, I understood you.’",
+     "pauseAfter": false,
+     "id": "d1-seg13-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 104,
+     "durationSeconds": 86.67,
+     "startSeconds": 3300.0
+    },
+    {
+     "text": "But — and here's the snag — think back to what we just learned. An HTTP header is a line of text. It's a ‘name colon value’, and the value has to be printable text. Now, sixteen totally random bytes are not guaranteed to be nice printable text. Random bytes might include invisible control characters, or characters that mean ‘new line’, or even the dreaded zero byte — and any of those, dropped raw into a text header, could scramble or completely break the HTTP message. You simply cannot paste arbitrary raw bytes into a text line and expect it to survive.",
+     "pauseAfter": false,
+     "id": "d1-seg13-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 102,
+     "durationSeconds": 85.0,
+     "startSeconds": 3386.67
+    },
+    {
+     "text": "So we reach for a tool called Base64, and I want you to really understand this one because it's genuinely everywhere. Base64 is a way of taking any bytes at all — no matter how weird, no matter what control characters they contain — and re-expressing them using only 64 completely safe, printable characters. Which 64? The uppercase letters A through Z, the lowercase a through z, the digits 0 through 9, and two extra symbols. That's 26 plus 26 plus 10 plus 2, which is 64. The scheme works by taking your bytes three at a time and turning every three raw bytes into four of those safe characters. Look at the slide: sixteen unpredictable, possibly-dangerous bytes go in on the left, and out the other side comes a short, clean, totally header-safe string of ordinary characters.",
+     "pauseAfter": false,
+     "id": "d1-seg13-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "base64",
+      "step": 0
+     },
+     "words": 138,
+     "durationSeconds": 115.0,
+     "startSeconds": 3471.67
+    },
+    {
+     "text": "And the reason I'm making a fuss about it is that this trick isn't special to WebSockets at all. Any time you need to squeeze raw binary data through a channel that only understands text — an HTTP header, an email, a web address, a config file — Base64, or something like it, is how it's done. It's one of those quietly essential ideas. So it's a nice one to properly own.",
+     "pauseAfter": false,
+     "id": "d1-seg13-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "base64",
+      "step": 1
+     },
+     "words": 72,
+     "durationSeconds": 60.0,
+     "startSeconds": 3586.67
+    },
+    {
+     "text": "In our code, there's a small function that produces those sixteen random bytes, and another one called b64_encode — Base64 encode — whose internal lookup table is literally that 64-character alphabet shown on this slide. You'll be able to see the alphabet sitting right there in the source. The two of them together produce the key that goes into the Sec-WebSocket-Key header. It's a small piece of the puzzle, but now, when you see it, you'll know exactly what it is and why it has to be there.",
+     "pauseAfter": false,
+     "id": "d1-seg13-p05",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d1-doc-11"
+     },
+     "words": 88,
+     "durationSeconds": 73.33,
+     "startSeconds": 3646.67
+    }
+   ],
+   "id": "d1-seg13",
+   "slideImage": "slides/day1/slide-13.png",
+   "startSeconds": 3300.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 14,
+   "slideTitle": "Section 5 — The event loop",
+   "cueSeconds": 3720,
+   "cues": [
+    "Click to the Section 5 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "Okay — last big idea of the day, and in some ways it's the most important one for reading the code, because it dictates the entire shape and structure of the file. The event loop. And it answers a deceptively tricky question: how does a single program manage to wait for network data without just… freezing up solid?",
+     "pauseAfter": false,
+     "id": "d1-seg14-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 58,
+     "durationSeconds": 60.0,
+     "startSeconds": 3720.0
+    }
+   ],
+   "id": "d1-seg14",
+   "slideImage": "slides/day1/slide-14.png",
+   "startSeconds": 3720.0,
+   "durationSeconds": 60.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 15,
+   "slideTitle": "Blocking vs the event loop",
+   "cueSeconds": 3780,
+   "cues": [
+    "Click to the event-loop diagram. Point at the red 'blocking' side first, then the blue loop on the right."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let me set up the problem, because it's a real and important one. Think about reading from a socket. When you ask for data, when will it actually arrive? You have no idea. It might come back in a microsecond. It might take a minute. It might never come at all, because the other side went quiet. So the question of how you handle that waiting turns out to be the single biggest design decision in any networking program. And there are two fundamentally different ways to do it. This slide shows both, side by side.",
+     "pauseAfter": false,
+     "id": "d1-seg15-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 96,
+     "durationSeconds": 79.56,
+     "startSeconds": 3780.0
+    },
+    {
+     "text": "The first way — the red side, on the left — is called blocking. And it's the obvious, naive approach. You call ‘read’, and your program simply stops dead on that line. It freezes. It sits there, doing absolutely nothing, until the data finally shows up. Now, the upside is it's dead simple to write — the code reads top to bottom like a story. But look at the cost on the slide. While your program is frozen waiting on one connection, it can't do anything else at all. So how do you handle a second user? You'd need a second thread — a second little worker — also frozen, waiting on its connection. And for ten thousand users? Ten thousand threads, all sitting there frozen, each one consuming memory and resources just to wait. It's staggeringly expensive. It simply does not scale. This is the approach we're going to avoid.",
+     "pauseAfter": false,
+     "id": "d1-seg15-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 151,
+     "durationSeconds": 125.14,
+     "startSeconds": 3859.56
+    },
+    {
+     "text": "The second way — the blue side, on the right — is the event loop, and honestly, it's a beautiful idea once it clicks. Instead of freezing on any single socket, you have just one thread, and it spins around in a loop. And on each trip around the loop, it asks the operating system a much smarter question. Not ‘let me wait on this one socket’ — but rather, ‘out of all my sockets and timers, which ones are ready right now, this instant?’ And then it deals with only those, quickly, and loops back to ask again.",
+     "pauseAfter": false,
+     "id": "d1-seg15-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 1
+     },
+     "words": 99,
+     "durationSeconds": 82.04,
+     "startSeconds": 3984.7
+    },
+    {
+     "text": "Let me make that concrete with the diagram. Data just arrived on socket A? The loop notices, and it runs the little function you set up to handle ‘socket A got data’. Socket B is now ready to accept more outgoing data? It runs the function for that. A timer you set has gone off? It runs the timer's function. And then — round the loop again — ‘who's ready now?’ One single thread, calm and continuously busy, handling thousands of connections at once, and the secret is that it never wastes a moment waiting on any single one of them. It only ever touches the ones that are actually ready.",
+     "pauseAfter": false,
+     "id": "d1-seg15-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 2
+     },
+     "words": 111,
+     "durationSeconds": 91.99,
+     "startSeconds": 4066.74
+    },
+    {
+     "text": "Now, those little functions I keep mentioning — ‘handle socket A's data’, ‘handle the timer’ — those are exactly the callbacks I told you about way back at the handshake. A callback is a function you write in advance and hand over to the system, so that the system can call it for you, at the right moment, when the matching event happens. You never call a callback yourself. You register it, and then you let go, and the event loop calls it when the time comes. That's the inversion I flagged earlier — now it should be clicking into place.",
+     "pauseAfter": false,
+     "id": "d1-seg15-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 3
+     },
+     "words": 101,
+     "durationSeconds": 83.7,
+     "startSeconds": 4158.73
+    },
+    {
+     "text": "And here's why all of this matters for us, right now, before we've read a line of code. This is exactly what uSockets — the little library underneath our client — provides: an event loop, plus sockets, plus timers. So when we finally open the code on Day 2, you are not going to find one tidy function that reads top-to-bottom and ‘runs the connection.’ That's not how it's built, and now you know why. Instead, you'll find a collection of callbacks — one for ‘the connection opened’, one for ‘data arrived’, one for ‘ready to send more’, one for ‘the connection closed’, one for ‘a timer fired’ — and the whole client is really just an organized set of reactions to those events. There is no single place where the program sits and waits, because waiting is banned. That reactive, callback-driven shape is the architecture of everything we're going to read. If you understand this slide, the structure of the code will never confuse you.",
+     "pauseAfter": false,
+     "id": "d1-seg15-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 4
+     },
+     "words": 166,
+     "durationSeconds": 137.57,
+     "startSeconds": 4242.43
+    }
+   ],
+   "id": "d1-seg15",
+   "slideImage": "slides/day1/slide-15.png",
+   "startSeconds": 3780.0,
+   "durationSeconds": 600.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 16,
+   "slideTitle": "The C++ tools our client leans on",
+   "cueSeconds": 4380,
+   "cues": [
+    "Click to the four-card slide. Take one card at a time; keep it light — this is orientation, not a C++ lecture."
+   ],
+   "paragraphs": [
+    {
+     "text": "Alright, we're in the home stretch. Before we finish, I want to give you a quick, friendly heads-up about four specific C++ features the code leans on heavily. You all already know basic C++, so I'm not going to teach these from scratch — I just want to name them, so that when they show up in the code, none of them catch you off guard. Four little cards.",
+     "pauseAfter": false,
+     "id": "d1-seg16-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 69,
+     "durationSeconds": 62.73,
+     "startSeconds": 4380.0
+    },
+    {
+     "text": "First card: std::function. In plain terms, that's just a variable that can hold a function so you can call it later. That's the whole idea — a box you can put a function into. Our client uses these to offer hooks — you'll see on_open, on_message, on_close, on_error. These are how your code plugs in its own behaviour. You say, in effect, ‘hey client, when a message arrives, please run this function of mine’, and the client tucks your function away in a std::function and calls it at exactly the right moment. So std::function is the mechanism behind every one of those callbacks we've been talking about all day.",
+     "pauseAfter": false,
+     "id": "d1-seg16-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d1-doc-18"
+     },
+     "words": 109,
+     "durationSeconds": 99.09,
+     "startSeconds": 4442.73
+    },
+    {
+     "text": "Second card: static callbacks. Here's a small but important wrinkle, and I mentioned it back at the handshake. uSockets is a C library, and a C library — for technical reasons — can't directly call a method that lives inside a C++ object. It only knows how to call plain, standalone functions. So each callback in our client is written as a plain function, and then, at the very top of each one, it does a tiny maneuver to find its way back to the right object — to answer ‘okay, this event happened, but which client does it belong to?’ It's a little bridge between the C world and the C++ world. You'll see the same three-line pattern at the start of every callback, and once you've read it once, you've read them all.",
+     "pauseAfter": false,
+     "id": "d1-seg16-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 135,
+     "durationSeconds": 122.73,
+     "startSeconds": 4541.82
+    },
+    {
+     "text": "Third card: thread_local. This one simply means a variable that has a separate, private copy for each thread of your program. If two threads look at the same thread_local variable, they each see their own independent version. Our client uses one of these for a genuinely clever little safety trick during connection setup. Now — I am deliberately not explaining the trick today. It's one of the most delightful puzzles in the whole file, and it deserves its own spotlight, which it'll get on Day 3. For today, just register the word thread_local and the idea of ‘one copy per thread.’ That's enough.",
+     "pauseAfter": false,
+     "id": "d1-seg16-p04",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d1-doc-21"
+     },
+     "words": 103,
+     "durationSeconds": 93.64,
+     "startSeconds": 4664.55
+    },
+    {
+     "text": "And fourth card: RAII. It's got an intimidating acronym — Resource Acquisition Is Initialization — but the idea is simple and very C++. It just means: you tie the cleanup of a resource to the lifetime of an object. You grab the resource when the object is born, in its constructor, and you release it automatically when the object dies, in its destructor. Our client uses this so that its destructor shuts the whole connection down cleanly. The practical upshot is lovely: you literally cannot forget to close the connection. Just letting the client object go out of scope is enough to clean everything up. No leaks, no dangling connections, no fuss.",
+     "pauseAfter": false,
+     "id": "d1-seg16-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 112,
+     "durationSeconds": 101.82,
+     "startSeconds": 4758.18
+    }
+   ],
+   "id": "d1-seg16",
+   "slideImage": "slides/day1/slide-16.png",
+   "startSeconds": 4380.0,
+   "durationSeconds": 480.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 17,
+   "slideTitle": "A first look at the map (preview)",
+   "cueSeconds": 4860,
+   "cues": [
+    "Click to the code-map slide. Say clearly and warmly that this is a preview, NOT a test — watch for panic and defuse it."
+   ],
+   "paragraphs": [
+    {
+     "text": "Okay. Take a breath, because I'm about to put some actual code on the screen. And I can see a couple of faces already bracing. So let me be crystal clear before I do it: this is a preview. It is not a test. I am not going to ask you to explain any of it. I'm putting it up here for one reason only — to prove to you how far you've already travelled today, without touching a line of code until this very moment.",
+     "pauseAfter": false,
+     "id": "d1-seg17-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 86,
+     "durationSeconds": 73.54,
+     "startSeconds": 4860.0
+    },
+    {
+     "text": "This is the outline — the skeleton — of our client. And I want you to watch something almost magical happen as I read it with the vocabulary you built today. Up at the top, those hooks — on_open, on_message — that's the std::function idea from the last slide, the places where your code plugs in its own behaviour. Then, the main verbs the client offers. connect — which, you now know, sets up the socket, kicks off that three-way handshake, and does the upgrade. send — which takes your message, wraps it in a frame, and writes it out. close — for the polite, orderly shutdown. And force_close — think of that as the big red emergency-stop button.",
+     "pauseAfter": false,
+     "id": "d1-seg17-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d1-doc-23"
+     },
+     "words": 119,
+     "durationSeconds": 101.76,
+     "startSeconds": 4933.54
+    },
+    {
+     "text": "And then, underneath, the internal machinery — and notice I've labelled each part with the day we'll actually dig into it. upgrade_request and check_101 — that's the handshake we discussed, and it's Day 2. make_ws_frame and dispatch_frames — that's building and reading those message envelopes, the frames, also Day 2. Then a heartbeat — a little mechanism to keep the connection alive and detect if the other side has silently vanished — that's a Day 3 topic. And a buffer, for gracefully handling the situation where the network gets slow and can't accept our data fast enough — also Day 3.",
+     "pauseAfter": false,
+     "id": "d1-seg17-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d1-doc-23"
+     },
+     "words": 101,
+     "durationSeconds": 86.37,
+     "startSeconds": 5035.3
+    },
+    {
+     "text": "And here's the entire point of this slide, the thing I want you to walk out the door feeling. Every single term up here — a socket, a handshake, a frame, an upgrade, an event callback, a heartbeat — every one of them is now something you have a real, concrete picture for. You built all of that today, from absolute zero, starting from ‘what even is a socket.’ So this outline, which would have looked like an intimidating wall of jargon this morning, is really nothing more than a table of contents for the rest of the course. And you can already read it. That's how much ground you covered. Genuinely — well done.",
+     "pauseAfter": false,
+     "id": "d1-seg17-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 0
+     },
+     "words": 115,
+     "durationSeconds": 98.34,
+     "startSeconds": 5121.66
+    }
+   ],
+   "id": "d1-seg17",
+   "slideImage": "slides/day1/slide-17.png",
+   "startSeconds": 4860.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 18,
+   "slideTitle": "Recap & close",
+   "cueSeconds": 5220,
+   "cues": [
+    "Click to the final dark takeaway slide. Warm, encouraging close. Slow down."
+   ],
+   "paragraphs": [
+    {
+     "text": "So let's pull it all together and wrap up Day 1. We climbed a stack today, from the very bottom to the very top. At the foundation, a socket carrying a TCP byte stream — and that golden, non-negotiable rule that TCP gives us bytes, not messages, which means finding the boundaries is our job. One layer up, HTTP — the polite ask-and-answer language of the web — and we saw exactly why its inability to speak first forces you into wasteful, always-late polling. Then the WebSocket itself — a persistent, two-way channel that cleverly bootstraps itself using a single HTTP Upgrade request and that magic 101 response, all on the same connection. And finally, the event loop — one single thread, reacting to events by running callbacks, never waiting — which is the fundamental shape of the entire program we're about to read.",
+     "pauseAfter": false,
+     "id": "d1-seg18-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 144,
+     "durationSeconds": 66.46,
+     "startSeconds": 5220.0
+    },
+    {
+     "text": "That is the whole foundation. Every layer of the stack, in place. And here's what's coming next time. On Day 2, we finally open the actual file and start reading. We'll look in detail at how a message gets packed into a frame. We'll meet a genuinely surprising rule — that the client is required to scramble every single byte it sends, and why that strange rule exists. And we'll walk through the real code, step by step, from connect all the way through sending and receiving live messages. And I promise you, it's going to feel good, because you're going to recognize everything. It'll feel less like learning something new and more like meeting people you've already been introduced to.",
+     "pauseAfter": false,
+     "id": "d1-seg18-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 121,
+     "durationSeconds": 55.85,
+     "startSeconds": 5286.46
+    },
+    {
+     "text": "You did the genuinely hard part today — you built the mental model, the scaffolding that everything else hangs on. That's the part most people skip, and it's the part that makes all the difference. So — thank you all, really. Take a well-earned break, and I'll see you at Day 2.",
+     "pauseAfter": true,
+     "id": "d1-seg18-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 52,
+     "durationSeconds": 25.6,
+     "startSeconds": 5342.31
+    }
+   ],
+   "id": "d1-seg18",
+   "slideImage": "slides/day1/slide-18.png",
+   "startSeconds": 5220.0,
+   "durationSeconds": 149.91
+  }
+ ]
+}

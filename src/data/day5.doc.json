@@ -1,0 +1,936 @@
+{
+ "day": 5,
+ "title": "",
+ "sections": [
+  {
+   "id": "d5-doc-intro",
+   "level": 1,
+   "heading": "Introduction",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "BUILDING RELIABLE WEBSOCKET SYSTEMS\nDay 5 — Termination Semantics & Propagation\nGraceful Close, TCP FIN/RST, process signals, and the 12-case lifecycle matrix\nReading notes to accompany the lecture"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 5 of 7 · Part 2: uWebSockets & the production bridge · 90-minute session"
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-01",
+   "level": 1,
+   "heading": "How to use these notes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Day 5 turns the closing code from Day 3 into an end-to-end behavior. We compare protocol-level Close frames with transport termination and process death, then follow the bridge policy that preserves graceful intent and classifies abnormal loss."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "TODAY’S OUTCOME\nBy the end of the session you can classify every lifecycle case using both WebSocket and TCP evidence, predict the callback code on each leg, and explain why the bridge chooses close(), force_close(), ws->end(), or ws->close()."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-02",
+   "level": 2,
+   "heading": "Learning objectives",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Distinguish a WebSocket Close handshake from TCP FIN and TCP RST."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Use close codes 1000, 1001, 1006, and 1011 correctly."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Trace client-, Pod-, and Bridge-initiated termination across both legs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Explain why signal handlers hand work back to the event loop."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Run and assess the original 12 lifecycle cases using logs and packet captures."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-03",
+   "level": 1,
+   "heading": "Contents",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1. 1. A classification hierarchy"
+    },
+    {
+     "kind": "paragraph",
+     "text": "2. 2. Four different endings"
+    },
+    {
+     "kind": "paragraph",
+     "text": "3. 3. The bridge propagation policy"
+    },
+    {
+     "kind": "paragraph",
+     "text": "4. 4. Graceful flows"
+    },
+    {
+     "kind": "paragraph",
+     "text": "5. 5. Abnormal flows"
+    },
+    {
+     "kind": "paragraph",
+     "text": "6. 6. Signal safety and the event loop"
+    },
+    {
+     "kind": "paragraph",
+     "text": "7. 7. The original 12-case matrix"
+    },
+    {
+     "kind": "paragraph",
+     "text": "8. 8. Guided lab and acceptance"
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-04",
+   "level": 1,
+   "heading": "1. A classification hierarchy",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Classify from the highest protocol layer for which you have evidence. A valid WebSocket Close frame is stronger evidence than a later TCP FIN. If there is no Close frame, transport evidence determines whether the connection ended by orderly FIN, reset, timeout, or silent loss."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Observed event",
+       "WebSocket classification",
+       "Typical callback"
+      ],
+      [
+       "Close frame 1000",
+       "Normal closure",
+       "1000"
+      ],
+      [
+       "Close frame 1001",
+       "Going away",
+       "1001"
+      ],
+      [
+       "No Close; FIN/EOF",
+       "Abnormal closure",
+       "1006 (local sentinel)"
+      ],
+      [
+       "No Close; RST",
+       "Abnormal closure",
+       "1006 (local sentinel)"
+      ],
+      [
+       "Internal downstream failure",
+       "Server error to upstream",
+       "1011 when a Close can still be sent"
+      ]
+     ]
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "IMPORTANT\nCode 1006 is never transmitted in a WebSocket Close frame. It is a local observation meaning the connection ended without a valid closing handshake."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-06",
+   "level": 2,
+   "heading": "2.1 WebSocket Close",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "One peer sends opcode 0x8 with a status code and optional UTF-8 reason. The other replies with its own Close. Only after the protocol exchange does TCP shut down. This is the only graceful WebSocket termination."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-07",
+   "level": 2,
+   "heading": "2.2 TCP FIN",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "FIN is an orderly transport half-close, but it says nothing about WebSocket intent. If FIN arrives without a Close frame, the WebSocket ended abnormally even though TCP itself was orderly."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-08",
+   "level": 2,
+   "heading": "2.3 TCP RST",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "RST aborts the connection immediately and discards queued data. The peer observes reset rather than a closing handshake. The evaluation produces a true RST by setting SO_LINGER to {1,0} before close."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-09",
+   "level": 2,
+   "heading": "2.4 Process signals",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "SIGTERM is catchable and can begin an application-defined graceful shutdown. SIGKILL is not catchable; the process cannot send Close frames or flush logs. Signal name alone is not the protocol result—the implementation and packets decide."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-10",
+   "level": 1,
+   "heading": "3. The bridge propagation policy",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Source observation",
+       "Action on other leg",
+       "Reason"
+      ],
+      [
+       "Client 1000/1001",
+       "pod->close(code, reason)",
+       "Preserve graceful intent"
+      ],
+      [
+       "Client 1006",
+       "pod->force_close()",
+       "No graceful claim to propagate"
+      ],
+      [
+       "Pod 1000/1001",
+       "ws->end(code, reason)",
+       "Preserve graceful intent"
+      ],
+      [
+       "Pod 1006",
+       "ws->close()",
+       "Expose abnormal transport loss"
+      ],
+      [
+       "Pod error before close",
+       "ws->end(1011, pod-unavailable)",
+       "Report an internal dependency failure"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "This policy is deliberately asymmetric in API names because the two legs use different libraries. The semantic distinction is consistent: end/close-with-code performs a WebSocket handshake; close/force_close performs transport teardown without claiming success."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-12",
+   "level": 2,
+   "heading": "4.1 Client initiates Close 1000",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The Client sends a masked Close 1000. The Bridge's uWebSockets side replies and reports close code 1000. onClientClose calls DownstreamClient::close(1000), so the Bridge sends a separate masked Close to the Pod and waits for the Pod reply before ending TCP."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-13",
+   "level": 2,
+   "heading": "4.2 Pod initiates Close 1000",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The Pod sends an unmasked Close 1000. DownstreamClient parses it, replies, and reports 1000. The Bridge calls ws->end(1000, pod-close) on the Client leg. Both connections therefore complete a valid closing handshake."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-14",
+   "level": 2,
+   "heading": "4.3 SIGTERM uses 1001",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "When a server process is going away, it stops accepting new connections and sends code 1001 on active WebSockets. The Bridge and Pod implementations perform this work on the event loop rather than in the signal handler."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-15",
+   "level": 1,
+   "heading": "5. Abnormal flows",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Bare FIN, RST, and SIGKILL do not contain a WebSocket Close frame. The receiving library therefore reports abnormal code 1006. The Bridge should not manufacture code 1000, because that would turn failure into false success."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Client FIN/RST/SIGKILL → Bridge observes 1006 → Pod force_close → Pod observes abnormal loss."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Pod FIN/RST/SIGKILL → DownstreamClient reports 1006 → Bridge closes Client transport → Client observes abnormal loss."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Bridge SIGKILL kills both local sockets without Close frames → both peers classify abnormal termination."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "EVIDENCE RULE\nA clean TCP FIN cannot repair a missing WebSocket Close. Protocol gracefulness requires the Close frame exchange."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-16",
+   "level": 1,
+   "heading": "6. Signal safety and the event loop",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A POSIX signal handler can safely do very little. The evaluation handler records a sig_atomic_t flag. A timer or watcher notices the flag and schedules beginGracefulShutdown on the event loop. Only there does the code close the listen socket, iterate active WebSockets, and call end(1001, reason)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Signal-to-loop handoff in the bridge"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "void signalHandler(int signal) { shutdownSignal = signal; }\n\nus_timer_set(shutdownTimer, [](us_timer_t *timer) {\n    if (shutdownSignal == 0) return;\n    beginGracefulShutdown();\n    us_timer_close(timer);\n}, 50, 50);"
+      ]
+     ]
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "RULE\nDo not call complex networking APIs, allocate memory, acquire ordinary locks, or write iostream output from an asynchronous signal handler."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-17",
+   "level": 1,
+   "heading": "7. The original 12-case matrix",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Cases",
+       "Initiator",
+       "Action",
+       "Expected class"
+      ],
+      [
+       "01",
+       "Client",
+       "Close 1000",
+       "Graceful"
+      ],
+      [
+       "02–03",
+       "Client",
+       "FIN / RST",
+       "Abnormal 1006"
+      ],
+      [
+       "04–05",
+       "Client",
+       "SIGTERM / SIGKILL",
+       "1001 / 1006"
+      ],
+      [
+       "06",
+       "Pod",
+       "Close 1000",
+       "Graceful"
+      ],
+      [
+       "07–08",
+       "Pod",
+       "FIN / RST",
+       "Abnormal 1006"
+      ],
+      [
+       "09–10",
+       "Pod",
+       "SIGTERM / SIGKILL",
+       "1001 / 1006"
+      ],
+      [
+       "11–12",
+       "Bridge",
+       "SIGTERM / SIGKILL",
+       "1001 / 1006 at peers"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "All 12 original lifecycle cases passed in the repository's recorded evaluation. The case name must be carried through filenames and logs so artifacts from different runs cannot be mixed."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-18",
+   "level": 1,
+   "heading": "8. Guided lab and acceptance",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Representative runbook commands"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "# Client graceful\n./termination_client --mode graceful --case 01_client_graceful\n\n# Client FIN or RST\n./termination_client --mode fin --case 02_client_tcp_fin\n./termination_client --mode rst --case 03_client_tcp_rst\n\n# Client waits while another terminal sends SIGTERM\n./termination_client --mode wait-signal --case 04_client_sigterm\nkill -TERM $(pidof termination_client)"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Record Client, Bridge, and Pod logs for the same case."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Capture both ports before triggering termination."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Prove whether a Close frame exists before interpreting FIN or RST."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Check the bridge's propagation log and the other leg's observed code."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Reject a result if the claimed graceful path lacks a complete Close exchange."
+    },
+    {
+     "kind": "paragraph",
+     "text": "All code and expected outcomes in these continuation sessions are tied to the local uwebsocket_api_evaluation project: termination_server.cpp, termination_chain_bridge.cpp, termination_client.cpp, downstream_client.hpp, docs/RUNBOOK.md, and the shutdown_evaluation reports."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-19",
+   "level": 1,
+   "heading": "Detailed lecture walkthrough & practice",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "This companion section expands the visual deck into a repeatable reasoning method. Use it after the lecture to rehearse the sequence, decision boundary, and evidence on each content slide."
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-20",
+   "level": 2,
+   "heading": "Four endings that look similar in application logs",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with CLOSE: WebSocket control frame; peer should reply.. Then consider FIN: Orderly TCP half-close; not a WebSocket goodbye.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with RST: Immediate reset; queued bytes are abandoned.. Then consider Signal: SIGTERM may be handled; SIGKILL cannot be handled.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain four endings that look similar in application logs as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-21",
+   "level": 2,
+   "heading": "A Close frame is not a TCP FIN",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with WebSocket graceful: CLOSE 1000 or 1001; ↓; Peer CLOSE reply; ↓; TCP FIN/ACK; ; Application may report the received code.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Bare transport end: No opcode 0x8; ↓; TCP FIN or EOF; ↓; Local classification 1006; ; No graceful WebSocket claim.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain a close frame is not a tcp fin as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-22",
+   "level": 2,
+   "heading": "The four close codes in this lab",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with 1000: Meaning: Normal closure; On wire?: Yes; Use in evaluation: Graceful Client or Pod action. Then consider 1001: Meaning: Going away; On wire?: Yes; Use in evaluation: Controlled SIGTERM."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with 1006: Meaning: Abnormal closure; On wire?: No; Use in evaluation: Local observation after FIN/RST/loss. Then consider 1011: Meaning: Internal error; On wire?: Yes; Use in evaluation: Pod unavailable while Client leg lives."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain the four close codes in this lab as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-23",
+   "level": 2,
+   "heading": "The bridge decision table",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with Client 1000 / 1001: Other-leg API: pod->close(code, reason); Semantic result: Graceful Pod handshake. Then consider Client 1006: Other-leg API: pod->force_close(); Semantic result: Abort Pod transport. Next Pod 1000 / 1001: Other-leg API: ws->end(code, reason); Semantic result: Graceful Client handshake."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Pod 1006: Other-leg API: ws->close(); Semantic result: Abnormal Client end. Then consider Pod error: Other-leg API: ws->end(1011, ...); Semantic result: Explain dependency failure."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain the bridge decision table as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-24",
+   "level": 2,
+   "heading": "Case 01 — Client initiates Close 1000",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Client: masked CLOSE 1000. Then consider Bridge: close callback = 1000."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Bridge → Pod: masked CLOSE 1000. Then consider Pod: CLOSE reply."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain case 01 — client initiates close 1000 as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-25",
+   "level": 2,
+   "heading": "Case 06 — Pod initiates Close 1000",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Pod: unmasked CLOSE 1000. Then consider DownstreamClient: reply + notify 1000."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Bridge → Client: ws->end(1000). Then consider Client: masked CLOSE reply."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain case 06 — pod initiates close 1000 as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-26",
+   "level": 2,
+   "heading": "SIGTERM — going away, not crashing",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Signal: handler sets flag. Then consider Event loop: notices flag."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Listener: stop accepting. Then consider Active sockets: end(1001)."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain sigterm — going away, not crashing as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-27",
+   "level": 2,
+   "heading": "FIN versus RST",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with TCP FIN: Orderly transport half-close; May follow a valid Close—or may arrive alone; Alone → WebSocket 1006."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with TCP RST: Immediate abortive reset; Queued bytes discarded; No Close handshake → WebSocket 1006."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain fin versus rst as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-28",
+   "level": 2,
+   "heading": "Abnormal loss crosses the bridge",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with No Close: FIN / RST / kill. Then consider Receiver: local code 1006."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Bridge policy: abort other leg. Then consider Other peer: observes abnormal end."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain abnormal loss crosses the bridge as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-29",
+   "level": 2,
+   "heading": "SIGTERM and SIGKILL are not equivalent",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with SIGTERM: Catchable request. Application can stop listening and send Close 1001.. Then consider SIGKILL: Uncatchable termination. Kernel tears sockets down; no application cleanup.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Evidence: Packets decide whether the actual WebSocket ending was graceful.. Then consider Logging: Final process logs may be absent after SIGKILL; peer evidence becomes essential.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain sigterm and sigkill are not equivalent as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-30",
+   "level": 2,
+   "heading": "Signal work belongs on the loop",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: void signalHandler(int sig) {. Then consider Code line 2: shutdownSignal = sig;. Next Code line 3: }. After that Code line 4: us_timer_set(timer, [](us_timer_t *t) {. Finally Code line 5: if (shutdownSignal == 0) return;. In parallel Reading cue: Handler."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: • set flag only. Then consider Reading cue: Loop callback. Next Reading cue: • stop listener. After that Reading cue: • end active sockets. Finally Reading cue: • write structured logs."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain signal work belongs on the loop as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-31",
+   "level": 2,
+   "heading": "The original 12-case matrix",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with 01: Initiator: Client; Trigger: Close 1000; Expected: Graceful. Then consider 02–03: Initiator: Client; Trigger: FIN / RST; Expected: 1006. Next 04–05: Initiator: Client; Trigger: SIGTERM / SIGKILL; Expected: 1001 / 1006."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with 06–10: Initiator: Pod; Trigger: Close, FIN, RST, signals; Expected: per trigger. Then consider 11–12: Initiator: Bridge; Trigger: SIGTERM / SIGKILL; Expected: 1001 / 1006."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain the original 12-case matrix as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-32",
+   "level": 2,
+   "heading": "Representative commands",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: ./termination_client --mode graceful \\. Then consider Code line 2: --case 01_client_graceful. Next Code line 3: ./termination_client --mode rst \\. After that Code line 4: --case 03_client_tcp_rst. Finally Code line 5: ./termination_client --mode wait-signal \\. In parallel Reading cue: For each case."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: • same case label. Then consider Reading cue: • three component logs. Next Reading cue: • captures on both ports. After that Reading cue: • trigger after readiness. Finally Reading cue: • preserve original artifacts."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain representative commands as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-33",
+   "level": 2,
+   "heading": "Acceptance checklist",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: Close frame present? If yes, what code and direction?. Then consider Checkpoint 2: Did the peer reply with Close?. Next Checkpoint 3: What transport event followed: FIN, RST, or timeout?."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 4: Which local callback code was reported?. Then consider Checkpoint 5: What action did the Bridge take on the other leg?. Next Checkpoint 6: Do all three logs and both legs agree?."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?"
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain acceptance checklist as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5-doc-34",
+   "level": 1,
+   "heading": "Session recap",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "WebSocket Close and TCP shutdown are different layers."
+    },
+    {
+     "kind": "paragraph",
+     "text": "1006 is a local abnormal-closure sentinel, never a transmitted Close code."
+    },
+    {
+     "kind": "paragraph",
+     "text": "The bridge preserves 1000/1001 and refuses to re-label abnormal loss as graceful."
+    },
+    {
+     "kind": "paragraph",
+     "text": "SIGTERM can be graceful only because work is transferred safely to the event loop."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A passing lifecycle case requires aligned logs and packet evidence on both legs."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "NEXT STEP\nDay 6 opens the packet captures, reconstructs one combined timeline, and then tackles the failure that produces neither FIN nor RST: a silent network blackhole."
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

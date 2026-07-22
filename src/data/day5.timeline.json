@@ -1,0 +1,1809 @@
+{
+ "day": 5,
+ "title": "Day 5 — Termination Semantics and Propagation",
+ "subtitle": "uWebSockets & the production bridge",
+ "targetMinutes": 90,
+ "wpm": 130,
+ "totalSeconds": 2587.08,
+ "segments": [
+  {
+   "kind": "slide",
+   "slideNumber": 1,
+   "slideTitle": "Day 5 of 7 · Part 2 · 90 minutes",
+   "cueSeconds": null,
+   "cues": [
+    "Open with the word ‘close’ ambiguity; ask the room for examples."
+   ],
+   "paragraphs": [
+    {
+     "text": "Today we take the close machinery from Day 3 and the two-leg bridge from Day 4, and we ask a very practical question: when any one of the three processes stops, what exactly should the other two observe?",
+     "pauseAfter": false,
+     "id": "d5-seg01-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 38,
+     "durationSeconds": 17.54,
+     "startSeconds": 0.0
+    },
+    {
+     "text": "The difficult part is that people use the word ‘close’ for several different things. A WebSocket Close frame, a TCP FIN, a TCP reset, a process receiving SIGTERM, and a process being killed are not synonyms. Our job is to classify the evidence at the right layer and propagate only what we genuinely know.",
+     "pauseAfter": false,
+     "id": "d5-seg01-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 54,
+     "durationSeconds": 24.92,
+     "startSeconds": 17.54
+    }
+   ],
+   "id": "d5-seg01",
+   "slideImage": "slides/day5/slide-01.png",
+   "startSeconds": 0.0,
+   "durationSeconds": 42.46
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 2,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "These four endings are the vocabulary for the day. WebSocket Close is a protocol message. FIN is orderly TCP shutdown. RST is abortive TCP teardown. Process death is an operating-system event whose network result depends on whether the program had a chance to act.",
+     "pauseAfter": false,
+     "id": "d5-seg02-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 44,
+     "durationSeconds": 20.31,
+     "startSeconds": 42.46
+    },
+    {
+     "text": "A common operational mistake is seeing the word closed in a log and assuming graceful shutdown. We will require stronger evidence: was opcode 0x8 exchanged, what status code did it carry, and what did TCP do afterward?",
+     "pauseAfter": false,
+     "id": "d5-seg02-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 37,
+     "durationSeconds": 17.08,
+     "startSeconds": 62.77
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a set of connected responsibilities. Start with CLOSE: WebSocket control frame; peer should reply.. Then consider FIN: Orderly TCP half-close; not a WebSocket goodbye..",
+     "pauseAfter": false,
+     "id": "d5-seg02-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 33,
+     "durationSeconds": 15.23,
+     "startSeconds": 79.85
+    },
+    {
+     "text": "Start with RST: Immediate reset; queued bytes are abandoned.. Then consider Signal: SIGTERM may be handled; SIGKILL cannot be handled..",
+     "pauseAfter": false,
+     "id": "d5-seg02-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 1
+     },
+     "words": 20,
+     "durationSeconds": 9.23,
+     "startSeconds": 95.08
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg02-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 104.31
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg02-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 129.69
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Four endings that look similar in application logs’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg02-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 84,
+     "durationSeconds": 38.77,
+     "startSeconds": 153.69
+    }
+   ],
+   "id": "d5-seg02",
+   "slideImage": "slides/day5/slide-02.png",
+   "startSeconds": 42.46,
+   "durationSeconds": 150.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 3,
+   "slideTitle": "Classify from protocol evidence, not from the last log line",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section one: classification. We start at the WebSocket layer and move downward only when protocol evidence is missing.",
+     "pauseAfter": false,
+     "id": "d5-seg03-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 18,
+     "durationSeconds": 8.31,
+     "startSeconds": 192.46
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with Classification: Classify from protocol evidence, not from the last log line.",
+     "pauseAfter": false,
+     "id": "d5-seg03-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 25,
+     "durationSeconds": 11.54,
+     "startSeconds": 200.77
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg03-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 212.31
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg03-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 237.69
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Classification’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg03-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 77,
+     "durationSeconds": 35.54,
+     "startSeconds": 261.69
+    }
+   ],
+   "id": "d5-seg03",
+   "slideImage": "slides/day5/slide-03.png",
+   "startSeconds": 192.46,
+   "durationSeconds": 104.77
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 4,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "On the left is graceful WebSocket termination: Close, reply Close, then transport shutdown. On the right is a TCP FIN with no Close frame. TCP may call that orderly, but the WebSocket conversation ended without completing its protocol.",
+     "pauseAfter": false,
+     "id": "d5-seg04-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 38,
+     "durationSeconds": 17.54,
+     "startSeconds": 297.23
+    },
+    {
+     "text": "This is the sentence to remember: transport orderliness does not imply protocol gracefulness. If the Close frame is missing, the WebSocket result is abnormal even when the final TCP packet is a polite FIN.",
+     "pauseAfter": false,
+     "id": "d5-seg04-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 314.77
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a side-by-side decision. Start with WebSocket graceful: CLOSE 1000 or 1001; ↓; Peer CLOSE reply; ↓; TCP FIN/ACK; ; Application may report the received code..",
+     "pauseAfter": false,
+     "id": "d5-seg04-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 330.46
+    },
+    {
+     "text": "Start with Bare transport end: No opcode 0x8; ↓; TCP FIN or EOF; ↓; Local classification 1006; ; No graceful WebSocket claim..",
+     "pauseAfter": false,
+     "id": "d5-seg04-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 22,
+     "durationSeconds": 10.15,
+     "startSeconds": 346.15
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg04-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 356.31
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg04-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 381.69
+    },
+    {
+     "text": "Take thirty seconds and explain ‘A Close frame is not a TCP FIN’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg04-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 84,
+     "durationSeconds": 38.77,
+     "startSeconds": 405.69
+    }
+   ],
+   "id": "d5-seg04",
+   "slideImage": "slides/day5/slide-04.png",
+   "startSeconds": 297.23,
+   "durationSeconds": 147.23
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 5,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "These four codes do different jobs. One thousand is normal. One thousand one means the endpoint is going away, which fits a controlled process shutdown. One thousand six is never sent; it is the receiver’s local way to say no valid Close arrived. One thousand eleven is a server-side internal error we can send upstream when a dependency fails while the upstream WebSocket is still alive.",
+     "pauseAfter": false,
+     "id": "d5-seg05-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 66,
+     "durationSeconds": 30.46,
+     "startSeconds": 444.46
+    },
+    {
+     "text": "Do not casually substitute these. In particular, never write a Close frame carrying 1006. And do not turn a dependency reset into 1000 simply because cleanup completed cleanly inside your code.",
+     "pauseAfter": false,
+     "id": "d5-seg05-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 31,
+     "durationSeconds": 14.31,
+     "startSeconds": 474.92
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a decision matrix. Start with 1000: Meaning: Normal closure; On wire?: Yes; Use in evaluation: Graceful Client or Pod action. Then consider 1001: Meaning: Going away; On wire?: Yes; Use in evaluation: Controlled SIGTERM.",
+     "pauseAfter": false,
+     "id": "d5-seg05-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 43,
+     "durationSeconds": 19.85,
+     "startSeconds": 489.23
+    },
+    {
+     "text": "Start with 1006: Meaning: Abnormal closure; On wire?: No; Use in evaluation: Local observation after FIN/RST/loss. Then consider 1011: Meaning: Internal error; On wire?: Yes; Use in evaluation: Pod unavailable while Client leg lives.",
+     "pauseAfter": false,
+     "id": "d5-seg05-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 509.08
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg05-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 3
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 524.77
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg05-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 4
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 550.15
+    },
+    {
+     "text": "Take thirty seconds and explain ‘The four close codes in this lab’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg05-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 83,
+     "durationSeconds": 38.31,
+     "startSeconds": 574.15
+    }
+   ],
+   "id": "d5-seg05",
+   "slideImage": "slides/day5/slide-05.png",
+   "startSeconds": 444.46,
+   "durationSeconds": 168.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 6,
+   "slideTitle": "Preserve graceful intent; expose abnormal loss",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section two: propagation. The bridge must translate between two APIs while keeping the same semantics.",
+     "pauseAfter": false,
+     "id": "d5-seg06-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 15,
+     "durationSeconds": 6.92,
+     "startSeconds": 612.46
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with Propagation: Preserve graceful intent; expose abnormal loss.",
+     "pauseAfter": false,
+     "id": "d5-seg06-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 21,
+     "durationSeconds": 9.69,
+     "startSeconds": 619.38
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg06-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 629.08
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg06-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 654.46
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Propagation’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg06-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 77,
+     "durationSeconds": 35.54,
+     "startSeconds": 678.46
+    }
+   ],
+   "id": "d5-seg06",
+   "slideImage": "slides/day5/slide-06.png",
+   "startSeconds": 612.46,
+   "durationSeconds": 101.54
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 7,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Read the table by source observation. If the Client gave us a valid 1000 or 1001, we ask DownstreamClient to perform a graceful close with the same code. If the Client vanished and uWebSockets reports 1006, we force-close the Pod transport.",
+     "pauseAfter": false,
+     "id": "d5-seg07-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 714.0
+    },
+    {
+     "text": "In the other direction, a valid Pod close becomes ws->end with the corresponding code. Abnormal Pod loss becomes ws->close, so the Client observes an abnormal end. A distinct on_error path may still send 1011 if the Client leg is healthy enough to receive an explanatory Close.",
+     "pauseAfter": false,
+     "id": "d5-seg07-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 46,
+     "durationSeconds": 21.23,
+     "startSeconds": 732.92
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a decision matrix. Start with Client 1000 / 1001: Other-leg API: pod->close(code, reason); Semantic result: Graceful Pod handshake. Then consider Client 1006: Other-leg API: pod->force_close(); Semantic result: Abort Pod transport. Next Pod 1000 / 1001: Other-leg API: ws->end(code, reason); Semantic result: Graceful Client handshake.",
+     "pauseAfter": false,
+     "id": "d5-seg07-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d5-doc-23"
+     },
+     "words": 53,
+     "durationSeconds": 24.46,
+     "startSeconds": 754.15
+    },
+    {
+     "text": "Start with Pod 1006: Other-leg API: ws->close(); Semantic result: Abnormal Client end. Then consider Pod error: Other-leg API: ws->end(1011, ...); Semantic result: Explain dependency failure.",
+     "pauseAfter": false,
+     "id": "d5-seg07-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 25,
+     "durationSeconds": 11.54,
+     "startSeconds": 778.62
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg07-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 790.15
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg07-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 815.54
+    },
+    {
+     "text": "Take thirty seconds and explain ‘The bridge decision table’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg07-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 80,
+     "durationSeconds": 36.92,
+     "startSeconds": 839.54
+    }
+   ],
+   "id": "d5-seg07",
+   "slideImage": "slides/day5/slide-07.png",
+   "startSeconds": 714.0,
+   "durationSeconds": 162.46
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 8,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Follow both legs. The Client sends a masked Close to the Bridge. uWebSockets handles the reply and invokes the close callback with 1000. The bridge then starts a separate graceful handshake on the Pod connection. The Pod replies, and both transports finish.",
+     "pauseAfter": false,
+     "id": "d5-seg08-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 42,
+     "durationSeconds": 19.38,
+     "startSeconds": 876.46
+    },
+    {
+     "text": "There is no single Close frame traveling through the bridge. There are two Close exchanges, one per connection. The bridge preserves the code and reason as application intent.",
+     "pauseAfter": false,
+     "id": "d5-seg08-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 28,
+     "durationSeconds": 12.92,
+     "startSeconds": 895.85
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a causal sequence. Start with Client: masked CLOSE 1000. Then consider Bridge: close callback = 1000.",
+     "pauseAfter": false,
+     "id": "d5-seg08-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 25,
+     "durationSeconds": 11.54,
+     "startSeconds": 908.77
+    },
+    {
+     "text": "Start with Bridge → Pod: masked CLOSE 1000. Then consider Pod: CLOSE reply.",
+     "pauseAfter": false,
+     "id": "d5-seg08-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 13,
+     "durationSeconds": 6.0,
+     "startSeconds": 920.31
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg08-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 3
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 926.31
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg08-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 4
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 951.69
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Case 01 — Client initiates Close 1000’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg08-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 5
+     },
+     "words": 83,
+     "durationSeconds": 38.31,
+     "startSeconds": 975.69
+    }
+   ],
+   "id": "d5-seg08",
+   "slideImage": "slides/day5/slide-08.png",
+   "startSeconds": 876.46,
+   "durationSeconds": 137.54
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 9,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Now reverse the initiator. The Pod sends an unmasked Close. DownstreamClient replies on that leg and notifies the bridge with code 1000. The bridge calls ws->end on the Client-facing socket, which begins the second Close exchange.",
+     "pauseAfter": false,
+     "id": "d5-seg09-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 36,
+     "durationSeconds": 16.62,
+     "startSeconds": 1014.0
+    },
+    {
+     "text": "The different masking directions are worth noticing in a trace: Client-to-server frames are masked on each leg; server-to-client frames are not. That helps identify which endpoint emitted a frame.",
+     "pauseAfter": false,
+     "id": "d5-seg09-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 29,
+     "durationSeconds": 13.38,
+     "startSeconds": 1030.62
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a causal sequence. Start with Pod: unmasked CLOSE 1000. Then consider DownstreamClient: reply + notify 1000.",
+     "pauseAfter": false,
+     "id": "d5-seg09-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 25,
+     "durationSeconds": 11.54,
+     "startSeconds": 1044.0
+    },
+    {
+     "text": "Start with Bridge → Client: ws->end(1000). Then consider Client: masked CLOSE reply.",
+     "pauseAfter": false,
+     "id": "d5-seg09-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 12,
+     "durationSeconds": 5.54,
+     "startSeconds": 1055.54
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg09-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1061.08
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg09-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 3
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 1086.46
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Case 06 — Pod initiates Close 1000’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg09-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 4
+     },
+     "words": 83,
+     "durationSeconds": 38.31,
+     "startSeconds": 1110.46
+    }
+   ],
+   "id": "d5-seg09",
+   "slideImage": "slides/day5/slide-09.png",
+   "startSeconds": 1014.0,
+   "durationSeconds": 134.77
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 10,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "A controlled SIGTERM should stop new work and give active sessions a chance to close. The server closes its listening socket, then sends code 1001 to active WebSockets. The bridge does the same on its upstream connections. The other side can distinguish planned departure from an unexplained loss.",
+     "pauseAfter": false,
+     "id": "d5-seg10-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 48,
+     "durationSeconds": 22.15,
+     "startSeconds": 1148.77
+    },
+    {
+     "text": "This behavior is an application choice made possible by SIGTERM being catchable. It is not automatic simply because the operating system delivered that signal.",
+     "pauseAfter": false,
+     "id": "d5-seg10-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 24,
+     "durationSeconds": 11.08,
+     "startSeconds": 1170.92
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a causal sequence. Start with Signal: handler sets flag. Then consider Event loop: notices flag.",
+     "pauseAfter": false,
+     "id": "d5-seg10-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 24,
+     "durationSeconds": 11.08,
+     "startSeconds": 1182.0
+    },
+    {
+     "text": "Start with Listener: stop accepting. Then consider Active sockets: end(1001).",
+     "pauseAfter": false,
+     "id": "d5-seg10-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 10,
+     "durationSeconds": 4.62,
+     "startSeconds": 1193.08
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg10-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1197.69
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg10-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 1223.08
+    },
+    {
+     "text": "Take thirty seconds and explain ‘SIGTERM — going away, not crashing’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg10-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 82,
+     "durationSeconds": 37.85,
+     "startSeconds": 1247.08
+    }
+   ],
+   "id": "d5-seg10",
+   "slideImage": "slides/day5/slide-10.png",
+   "startSeconds": 1148.77,
+   "durationSeconds": 136.15
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 11,
+   "slideTitle": "FIN, RST, SIGKILL, and local code 1006",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section three: the endings that do not carry WebSocket intent. Our bridge must expose them honestly.",
+     "pauseAfter": false,
+     "id": "d5-seg11-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 16,
+     "durationSeconds": 7.38,
+     "startSeconds": 1284.92
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with Abnormal endings: FIN, RST, SIGKILL, and local code 1006.",
+     "pauseAfter": false,
+     "id": "d5-seg11-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 23,
+     "durationSeconds": 10.62,
+     "startSeconds": 1292.31
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg11-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1302.92
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg11-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 1328.31
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Abnormal endings’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg11-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 36.0,
+     "startSeconds": 1352.31
+    }
+   ],
+   "id": "d5-seg11",
+   "slideImage": "slides/day5/slide-11.png",
+   "startSeconds": 1284.92,
+   "durationSeconds": 103.39
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 12,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "FIN says the TCP sender will send no more bytes. RST says the connection is invalid immediately. From WebSocket’s perspective, both are abnormal when no Close frame came first.",
+     "pauseAfter": false,
+     "id": "d5-seg12-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 29,
+     "durationSeconds": 13.38,
+     "startSeconds": 1388.31
+    },
+    {
+     "text": "RST matters operationally because it abandons queued output and is visible immediately. The evaluation’s force_close uses SO_LINGER with on and zero seconds to request that true abortive reset. That fixed a case where ordinary socket close lingered in zero-window probing.",
+     "pauseAfter": false,
+     "id": "d5-seg12-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 40,
+     "durationSeconds": 18.46,
+     "startSeconds": 1401.69
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a side-by-side decision. Start with TCP FIN: Orderly transport half-close; May follow a valid Close—or may arrive alone; Alone → WebSocket 1006.",
+     "pauseAfter": false,
+     "id": "d5-seg12-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 31,
+     "durationSeconds": 14.31,
+     "startSeconds": 1420.15
+    },
+    {
+     "text": "Start with TCP RST: Immediate abortive reset; Queued bytes discarded; No Close handshake → WebSocket 1006.",
+     "pauseAfter": false,
+     "id": "d5-seg12-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 16,
+     "durationSeconds": 7.38,
+     "startSeconds": 1434.46
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg12-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 3
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1441.85
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg12-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 4
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 1467.23
+    },
+    {
+     "text": "Take thirty seconds and explain ‘FIN versus RST’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg12-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 79,
+     "durationSeconds": 36.46,
+     "startSeconds": 1491.23
+    }
+   ],
+   "id": "d5-seg12",
+   "slideImage": "slides/day5/slide-12.png",
+   "startSeconds": 1388.31,
+   "durationSeconds": 139.38
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 13,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Imagine the Client sends a bare FIN. uWebSockets sees the transport end without opcode 0x8 and reports 1006 locally. The bridge must not send 1000 to the Pod. It calls force_close, creating an RST on the downstream leg. The Pod also classifies abnormal loss.",
+     "pauseAfter": false,
+     "id": "d5-seg13-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 44,
+     "durationSeconds": 20.31,
+     "startSeconds": 1527.69
+    },
+    {
+     "text": "The mirrored Pod-originated flow closes the Client transport without manufacturing a graceful code. In both directions, failure remains failure.",
+     "pauseAfter": false,
+     "id": "d5-seg13-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 19,
+     "durationSeconds": 8.77,
+     "startSeconds": 1548.0
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a causal sequence. Start with No Close: FIN / RST / kill. Then consider Receiver: local code 1006.",
+     "pauseAfter": false,
+     "id": "d5-seg13-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 27,
+     "durationSeconds": 12.46,
+     "startSeconds": 1556.77
+    },
+    {
+     "text": "Start with Bridge policy: abort other leg. Then consider Other peer: observes abnormal end.",
+     "pauseAfter": false,
+     "id": "d5-seg13-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 14,
+     "durationSeconds": 6.46,
+     "startSeconds": 1569.23
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg13-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1575.69
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg13-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 1601.08
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Abnormal loss crosses the bridge’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg13-p07",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 81,
+     "durationSeconds": 37.38,
+     "startSeconds": 1625.08
+    }
+   ],
+   "id": "d5-seg13",
+   "slideImage": "slides/day5/slide-13.png",
+   "startSeconds": 1527.69,
+   "durationSeconds": 134.77
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 14,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "SIGTERM gives the process a chance to run its shutdown policy. In this lab that means code 1001, listener shutdown, and an orderly loop exit. SIGKILL gives no chance to send a Close frame, flush the output queue, or write final logs.",
+     "pauseAfter": false,
+     "id": "d5-seg14-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 42,
+     "durationSeconds": 19.38,
+     "startSeconds": 1662.46
+    },
+    {
+     "text": "Therefore the acceptance evidence differs. For SIGTERM we require Close 1001 on the relevant connections. For SIGKILL we expect no Close and abnormal 1006 at surviving peers.",
+     "pauseAfter": false,
+     "id": "d5-seg14-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 27,
+     "durationSeconds": 12.46,
+     "startSeconds": 1681.85
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a set of connected responsibilities. Start with SIGTERM: Catchable request. Application can stop listening and send Close 1001.. Then consider SIGKILL: Uncatchable termination. Kernel tears sockets down; no application cleanup..",
+     "pauseAfter": false,
+     "id": "d5-seg14-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 39,
+     "durationSeconds": 18.0,
+     "startSeconds": 1694.31
+    },
+    {
+     "text": "Start with Evidence: Packets decide whether the actual WebSocket ending was graceful.. Then consider Logging: Final process logs may be absent after SIGKILL; peer evidence becomes essential..",
+     "pauseAfter": false,
+     "id": "d5-seg14-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 27,
+     "durationSeconds": 12.46,
+     "startSeconds": 1712.31
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg14-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1724.77
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg14-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 1750.15
+    },
+    {
+     "text": "Take thirty seconds and explain ‘SIGTERM and SIGKILL are not equivalent’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg14-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 82,
+     "durationSeconds": 37.85,
+     "startSeconds": 1774.15
+    }
+   ],
+   "id": "d5-seg14",
+   "slideImage": "slides/day5/slide-14.png",
+   "startSeconds": 1662.46,
+   "durationSeconds": 149.54
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 15,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "The handler performs one tiny action: store the signal number. A uSockets timer polls that flag and calls beginGracefulShutdown from the event loop. The Pod uses a watcher thread and Loop::defer for the same purpose.",
+     "pauseAfter": false,
+     "id": "d5-seg15-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 35,
+     "durationSeconds": 16.15,
+     "startSeconds": 1812.0
+    },
+    {
+     "text": "Why the indirection? Most C++ library functions, allocation, iostreams, and networking APIs are not async-signal-safe. Calling them directly from the handler can deadlock or corrupt state. The event loop is the correct execution context for socket operations.",
+     "pauseAfter": false,
+     "id": "d5-seg15-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 37,
+     "durationSeconds": 17.08,
+     "startSeconds": 1828.15
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a code path. Start with Code line 1: void signalHandler(int sig) {. Then consider Code line 2: shutdownSignal = sig;. Next Code line 3: }. After that Code line 4: us_timer_set(timer, [](us_timer_t *t) {. Finally Code line 5: if (shutdownSignal == 0) return;. In parallel Reading cue: Handler.",
+     "pauseAfter": false,
+     "id": "d5-seg15-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d5-doc-30"
+     },
+     "words": 57,
+     "durationSeconds": 26.31,
+     "startSeconds": 1845.23
+    },
+    {
+     "text": "Start with Reading cue: • set flag only. Then consider Reading cue: Loop callback. Next Reading cue: • stop listener. After that Reading cue: • end active sockets. Finally Reading cue: • write structured logs.",
+     "pauseAfter": false,
+     "id": "d5-seg15-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 35,
+     "durationSeconds": 16.15,
+     "startSeconds": 1871.54
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg15-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1887.69
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg15-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 1913.08
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Signal work belongs on the loop’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg15-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 82,
+     "durationSeconds": 37.85,
+     "startSeconds": 1937.08
+    }
+   ],
+   "id": "d5-seg15",
+   "slideImage": "slides/day5/slide-15.png",
+   "startSeconds": 1812.0,
+   "durationSeconds": 162.92
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 16,
+   "slideTitle": "Twelve cases, three logs, two packet legs",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section four: the matrix. We will not run every long case live, but we will use the same acceptance method for all twelve.",
+     "pauseAfter": false,
+     "id": "d5-seg16-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 23,
+     "durationSeconds": 10.62,
+     "startSeconds": 1974.92
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a section map. Start with Lifecycle lab: Twelve cases, three logs, two packet legs.",
+     "pauseAfter": false,
+     "id": "d5-seg16-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 23,
+     "durationSeconds": 10.62,
+     "startSeconds": 1985.54
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg16-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 1996.15
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg16-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 2021.54
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Lifecycle lab’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg16-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 36.0,
+     "startSeconds": 2045.54
+    }
+   ],
+   "id": "d5-seg16",
+   "slideImage": "slides/day5/slide-16.png",
+   "startSeconds": 1974.92,
+   "durationSeconds": 106.62
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 17,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "The cases are grouped by initiator. Cases 01 through 05 originate at the Client, 06 through 10 at the Pod, and 11 through 12 at the Bridge. Within each group we cover graceful protocol close, bare transport ending, and process signals.",
+     "pauseAfter": false,
+     "id": "d5-seg17-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 2081.54
+    },
+    {
+     "text": "The repository’s accepted evidence reports all twelve original lifecycle scenarios passing. Today, choose one graceful and one abnormal case and prove the classification yourself.",
+     "pauseAfter": false,
+     "id": "d5-seg17-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 24,
+     "durationSeconds": 11.08,
+     "startSeconds": 2100.46
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a decision matrix. Start with 01: Initiator: Client; Trigger: Close 1000; Expected: Graceful. Then consider 02–03: Initiator: Client; Trigger: FIN / RST; Expected: 1006. Next 04–05: Initiator: Client; Trigger: SIGTERM / SIGKILL; Expected: 1001 / 1006.",
+     "pauseAfter": false,
+     "id": "d5-seg17-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 45,
+     "durationSeconds": 20.77,
+     "startSeconds": 2111.54
+    },
+    {
+     "text": "Start with 06–10: Initiator: Pod; Trigger: Close, FIN, RST, signals; Expected: per trigger. Then consider 11–12: Initiator: Bridge; Trigger: SIGTERM / SIGKILL; Expected: 1001 / 1006.",
+     "pauseAfter": false,
+     "id": "d5-seg17-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 26,
+     "durationSeconds": 12.0,
+     "startSeconds": 2132.31
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg17-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 2
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 2144.31
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg17-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 3
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 2169.69
+    },
+    {
+     "text": "Take thirty seconds and explain ‘The original 12-case matrix’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg17-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 80,
+     "durationSeconds": 36.92,
+     "startSeconds": 2193.69
+    }
+   ],
+   "id": "d5-seg17",
+   "slideImage": "slides/day5/slide-17.png",
+   "startSeconds": 2081.54,
+   "durationSeconds": 149.08
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 18,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Run each case with matching log filenames on all three hosts. For an explicit Client action, select graceful, fin, or rst mode. For a signal case, start in wait-signal or observe mode and send the signal from another terminal after readiness.",
+     "pauseAfter": false,
+     "id": "d5-seg18-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 2230.62
+    },
+    {
+     "text": "Be careful with pidof: make sure exactly one intended evaluation process is running. Start packet capture before the binaries and stop it after the tested event but before you tear down the unaffected processes.",
+     "pauseAfter": false,
+     "id": "d5-seg18-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 34,
+     "durationSeconds": 15.69,
+     "startSeconds": 2249.54
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a code path. Start with Code line 1: ./termination_client --mode graceful \\. Then consider Code line 2: --case 01_client_graceful. Next Code line 3: ./termination_client --mode rst \\. After that Code line 4: --case 03_client_tcp_rst. Finally Code line 5: ./termination_client --mode wait-signal \\. In parallel Reading cue: For each case.",
+     "pauseAfter": false,
+     "id": "d5-seg18-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d5-doc-18"
+     },
+     "words": 58,
+     "durationSeconds": 26.77,
+     "startSeconds": 2265.23
+    },
+    {
+     "text": "Start with Reading cue: • same case label. Then consider Reading cue: • three component logs. Next Reading cue: • captures on both ports. After that Reading cue: • trigger after readiness. Finally Reading cue: • preserve original artifacts.",
+     "pauseAfter": false,
+     "id": "d5-seg18-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 39,
+     "durationSeconds": 18.0,
+     "startSeconds": 2292.0
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg18-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 2310.0
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg18-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 2335.38
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Representative commands’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg18-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 36.0,
+     "startSeconds": 2359.38
+    }
+   ],
+   "id": "d5-seg18",
+   "slideImage": "slides/day5/slide-18.png",
+   "startSeconds": 2230.62,
+   "durationSeconds": 164.76
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 19,
+   "slideTitle": "Building Reliable WebSocket Systems",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "Use this checklist on the two cases you inspect. First find or disprove a Close frame. Then read its code. Only then interpret FIN or RST. Confirm the bridge log shows the corresponding propagation choice, and confirm the surviving peer agrees.",
+     "pauseAfter": false,
+     "id": "d5-seg19-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 2395.38
+    },
+    {
+     "text": "If any source tells a different story, the case is not yet explained. Do not average conflicting evidence. Resolve endpoint identity, timestamps, capture completeness, and which connection each frame belongs to.",
+     "pauseAfter": false,
+     "id": "d5-seg19-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 31,
+     "durationSeconds": 14.31,
+     "startSeconds": 2414.31
+    },
+    {
+     "text": "Let’s slow this down and use the slide as a operational checklist. Start with Checkpoint 1: Close frame present? If yes, what code and direction?. Then consider Checkpoint 2: Did the peer reply with Close?. Next Checkpoint 3: What transport event followed: FIN, RST, or timeout?.",
+     "pauseAfter": false,
+     "id": "d5-seg19-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 46,
+     "durationSeconds": 21.23,
+     "startSeconds": 2428.62
+    },
+    {
+     "text": "Start with Checkpoint 4: Which local callback code was reported?. Then consider Checkpoint 5: What action did the Bridge take on the other leg?. Next Checkpoint 6: Do all three logs and both legs agree?.",
+     "pauseAfter": false,
+     "id": "d5-seg19-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 35,
+     "durationSeconds": 16.15,
+     "startSeconds": 2449.85
+    },
+    {
+     "text": "Classify the event at the highest layer supported by evidence. A WebSocket Close frame with a valid code establishes protocol intent; a later FIN only describes transport cleanup. When the Close frame is absent, do not infer success from an orderly-looking TCP sequence or from a cleanup log that happens to contain the word close.",
+     "pauseAfter": false,
+     "id": "d5-seg19-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 25.38,
+     "startSeconds": 2466.0
+    },
+    {
+     "text": "For every termination path, write two columns: what the Bridge observed on the source leg and what it deliberately emitted on the other leg. This prevents an implementation detail such as ws->close or pod->close from obscuring the semantic question: did we preserve graceful intent, report an internal failure, or expose abnormal loss?",
+     "pauseAfter": false,
+     "id": "d5-seg19-p06",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 1
+     },
+     "words": 52,
+     "durationSeconds": 24.0,
+     "startSeconds": 2491.38
+    },
+    {
+     "text": "Take thirty seconds and explain ‘Acceptance checklist’ without using the slide’s headline as your answer. Name the triggering event, the state or evidence you would inspect, the action that follows, and the failure you would see if the ordering were wrong. [pause] If your explanation contains the phrase ‘it just closes’ or ‘the library handles it,’ make it one level more precise: which leg, which API, which protocol frame or TCP event, and which callback confirms the result?",
+     "pauseAfter": false,
+     "id": "d5-seg19-p07",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 36.0,
+     "startSeconds": 2515.38
+    }
+   ],
+   "id": "d5-seg19",
+   "slideImage": "slides/day5/slide-19.png",
+   "startSeconds": 2395.38,
+   "durationSeconds": 156.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 20,
+   "slideTitle": "Next: trace reconstruction, Ping/Pong, and silent-offline detection.",
+   "cueSeconds": null,
+   "cues": [
+    "Move to the next slide and let the audience read the headline before continuing."
+   ],
+   "paragraphs": [
+    {
+     "text": "You can now separate WebSocket closure from TCP teardown and process death. You know why 1006 is local, why SIGTERM can produce 1001, why SIGKILL cannot, and why the bridge preserves normal codes but refuses to manufacture them after abnormal loss.",
+     "pauseAfter": false,
+     "id": "d5-seg20-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 41,
+     "durationSeconds": 18.92,
+     "startSeconds": 2551.38
+    },
+    {
+     "text": "Next session we use packet captures to verify those claims, then we tackle the uncomfortable case where there is no FIN, no RST, and no immediate callback at all: a silent blackhole.",
+     "pauseAfter": false,
+     "id": "d5-seg20-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 32,
+     "durationSeconds": 14.77,
+     "startSeconds": 2570.31
+    }
+   ],
+   "id": "d5-seg20",
+   "slideImage": "slides/day5/slide-20.png",
+   "startSeconds": 2551.38,
+   "durationSeconds": 35.7
+  }
+ ]
+}

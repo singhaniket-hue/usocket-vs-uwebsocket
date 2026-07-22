@@ -1,0 +1,967 @@
+{
+ "day": 6,
+ "title": "",
+ "sections": [
+  {
+   "id": "d6-doc-intro",
+   "level": 1,
+   "heading": "Introduction",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "BUILDING RELIABLE WEBSOCKET SYSTEMS\nDay 6 — Packet Traces & Silent-Offline Detection\nReading TCP/WebSocket evidence and proving liveness with Ping/Pong\nReading notes to accompany the lecture"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Day 6 of 7 · Part 2: uWebSockets & the production bridge · 90-minute session"
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-01",
+   "level": 1,
+   "heading": "How to use these notes",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Application logs describe what code believed happened. Packet captures show what crossed each interface. Day 6 combines both, then studies the failure mode that produces no FIN or RST: packets disappear while both local sockets remain established."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "TODAY’S OUTCOME\nBy the end of the session you can reconstruct a two-leg shutdown from pcaps, identify WebSocket control frames inside TCP payload, and design a silent-offline test that proves missing-Pong detection without accidentally generating a transport event."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-02",
+   "level": 2,
+   "heading": "Learning objectives",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Identify endpoints and follow each TCP stream independently."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Use sequence, acknowledgement, flags, and payload length to build a causal timeline."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Decode mask direction, opcode, status code, and Close reason from WebSocket frames."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Explain why idle timeout requires active Ping/Pong to prove a quiet peer is alive."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Run Cases 13 and 14 with scoped bidirectional DROP rules and evaluate their acceptance criteria."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-03",
+   "level": 1,
+   "heading": "Contents",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1. 1. Evidence layers"
+    },
+    {
+     "kind": "paragraph",
+     "text": "2. 2. Reading a combined two-leg timeline"
+    },
+    {
+     "kind": "paragraph",
+     "text": "3. 3. Decoding WebSocket control frames"
+    },
+    {
+     "kind": "paragraph",
+     "text": "4. 4. Case 01 trace and the fix"
+    },
+    {
+     "kind": "paragraph",
+     "text": "5. 5. The silent-offline gap"
+    },
+    {
+     "kind": "paragraph",
+     "text": "6. 6. Two liveness mechanisms on two legs"
+    },
+    {
+     "kind": "paragraph",
+     "text": "7. 7. Cases 13 and 14"
+    },
+    {
+     "kind": "paragraph",
+     "text": "8. 8. Designing a valid blackhole experiment"
+    },
+    {
+     "kind": "paragraph",
+     "text": "9. 9. Trace acceptance checklist"
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-04",
+   "level": 1,
+   "heading": "1. Evidence layers",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Layer",
+       "Question it answers",
+       "Typical evidence"
+      ],
+      [
+       "Application",
+       "Which callback and policy path ran?",
+       "Structured component logs"
+      ],
+      [
+       "WebSocket",
+       "Was there a valid message or Close?",
+       "Opcode, mask, payload, close code"
+      ],
+      [
+       "TCP",
+       "How did bytes and transport state move?",
+       "seq, ack, flags, payload length"
+      ],
+      [
+       "Network",
+       "Which path/interface carried or dropped traffic?",
+       "addresses, ports, capture point, firewall counters"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "No layer replaces the others. Logs can omit packets after SIGKILL. A capture can miss traffic because it watched the wrong interface. A complete explanation aligns endpoint identity, causal ordering, protocol content, transport state, and application callbacks."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-05",
+   "level": 1,
+   "heading": "2. Reading a combined two-leg timeline",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Name every endpoint using IP and port before interpreting direction."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Separate Client↔Bridge and Bridge↔Pod into different TCP streams."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Locate each three-way handshake and HTTP 101 Upgrade."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Track payload-bearing segments with relative sequence and acknowledgement numbers."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Decode WebSocket frames only after reassembly; one TCP segment is not necessarily one frame."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Place FIN/RST after the last protocol frame and compare with component logs."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "TCP RULE\nSequence numbers count bytes, not packets. ACK N means every byte before N has been received; it does not mean the application has processed them."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-06",
+   "level": 1,
+   "heading": "3. Decoding WebSocket control frames",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Field",
+       "What to inspect",
+       "Diagnostic value"
+      ],
+      [
+       "FIN",
+       "Must be 1 for control frames",
+       "Control frames cannot be fragmented"
+      ],
+      [
+       "Opcode",
+       "0x8 Close, 0x9 Ping, 0xA Pong",
+       "Identifies control intent"
+      ],
+      [
+       "MASK",
+       "Client-to-server must be masked",
+       "Confirms direction and compliance"
+      ],
+      [
+       "Payload length",
+       "Control payload ≤ 125 bytes",
+       "Validates frame structure"
+      ],
+      [
+       "Close payload",
+       "2-byte code + UTF-8 reason",
+       "Explains graceful intent"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Decode after TCP reassembly. A capture line may contain part of a frame, several frames, or a frame plus unrelated payload. In a proxy, mask direction resets on each leg because the Bridge has a different protocol role on each connection."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-07",
+   "level": 1,
+   "heading": "4. Case 01 trace and the fix",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The original Case 01 trace revealed that the client-facing side replied correctly, but the Pod-facing side was closed at TCP without first propagating the Close frame. That made the downstream WebSocket abnormal despite the upstream graceful request."
+    },
+    {
+     "kind": "paragraph",
+     "text": "After the fix, the Bridge sends a separate masked Close 1000 to the Pod, receives the Pod's Close reply, and only then allows transport shutdown. The before/after comparison is a model for evidence-driven debugging: find the first packet where actual behavior diverges from the intended state machine, then change the smallest responsible policy."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Before",
+       "After"
+      ],
+      [
+       "Client Close 1000 reaches Bridge",
+       "Same"
+      ],
+      [
+       "Bridge replies to Client",
+       "Same"
+      ],
+      [
+       "Pod leg ends without Close",
+       "Bridge sends masked Close 1000"
+      ],
+      [
+       "Pod sees abnormal shutdown",
+       "Pod replies Close and reports graceful"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-08",
+   "level": 1,
+   "heading": "5. The silent-offline gap",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "A cable break, firewall blackhole, or one-way path failure can discard traffic without changing either host's local socket state. There is no FIN, RST, EOF, or close callback. A connection may be completely unusable yet remain ESTABLISHED for a long time."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "QUIET IS NOT ALIVE\nReceiving no application data proves only that no application data arrived. Liveness requires an active challenge and a deadline: send Ping, require the matching Pong, and treat the missing response as failure."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-09",
+   "level": 1,
+   "heading": "6. Two liveness mechanisms on two legs",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Leg",
+       "Mechanism",
+       "Configuration"
+      ],
+      [
+       "Client-facing",
+       "Native uWebSockets idle timeout + automatic Ping",
+       "idleTimeout=12, sendPingsAutomatically=true"
+      ],
+      [
+       "Pod-facing",
+       "Custom one-outstanding-Ping state machine",
+       "configure_heartbeat(2000, 2000)"
+      ],
+      [
+       "Diagnostic Client",
+       "Replies to Bridge Ping",
+       "handleHeartbeatFrame"
+      ],
+      [
+       "Pod server",
+       "uWebSockets replies to masked downstream Ping",
+       "route control-frame handling"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "The low-level DownstreamClient matches each Pong payload to its current Ping. A stale or unsolicited Pong cannot reset the deadline. Only one Ping is outstanding, keeping the state machine binary: healthy interval or awaiting one response."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-11",
+   "level": 2,
+   "heading": "7.1 Case 13 — Client leg is blackholed",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "After at least one successful Ping/Pong, install flow-scoped DROP rules in both directions for the fixed Client source port. The Bridge's client-facing liveness policy should detect missing responses, report Client 1006, and abortively tear down the Pod leg."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-12",
+   "level": 2,
+   "heading": "7.2 Case 14 — Pod leg is blackholed",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Drop only the Bridge↔Pod flow after a successful downstream Ping/Pong. DownstreamClient should log an explicit pong timeout and force-close. The Bridge can still reach the Client, so it sends Close 1011 with reason pod-unavailable."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "REPOSITORY STATUS\nThe project summary records Cases 13 and 14 as implemented but pending new logs and pcaps. Teach the expected result as an acceptance target, not as already captured evidence."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-13",
+   "level": 1,
+   "heading": "8. Designing a valid blackhole experiment",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Use a fixed source port so rules match one evaluation flow."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Install bidirectional DROP rules; a one-way block can create a different diagnosis."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Wait for at least one known-good Ping/Pong before applying the fault."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Do not kill a process, bring an interface down, or delete conntrack state; these may emit FIN/RST or alter local socket state."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Capture outside the containers on the actual traffic interface."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Delete the exact firewall rules immediately after the case and verify counters/rule absence."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Timer expectations must include both the ping interval and pong deadline, plus event-loop scheduling tolerance. The point is a bounded detection window, not an exact millisecond timestamp."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-14",
+   "level": 1,
+   "heading": "9. Trace acceptance checklist",
+   "blocks": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "Case",
+       "Required positive evidence",
+       "Required absence"
+      ],
+      [
+       "13 Client blackhole",
+       "prior Ping/Pong; missing response; Client 1006; Pod abort",
+       "No initiating FIN/RST/Close from Client"
+      ],
+      [
+       "14 Pod blackhole",
+       "prior Ping/Pong; pong timeout; Client Close 1011",
+       "No initiating FIN/RST/Close from Pod"
+      ]
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "text": "Logs identify the same case, endpoints, and connection id."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Capture proves traffic was healthy before fault injection."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Firewall rule counters show the intended flow was dropped."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Detection occurs within the configured interval plus deadline and tolerance."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Cleanup restores the host before the next case."
+    },
+    {
+     "kind": "paragraph",
+     "text": "All code and expected outcomes in these continuation sessions are tied to the local uwebsocket_api_evaluation project: termination_server.cpp, termination_chain_bridge.cpp, termination_client.cpp, downstream_client.hpp, docs/RUNBOOK.md, and the shutdown_evaluation reports."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-15",
+   "level": 1,
+   "heading": "Detailed lecture walkthrough & practice",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "This companion section expands the visual deck into a repeatable reasoning method. Use it after the lecture to rehearse the sequence, decision boundary, and evidence on each content slide."
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-16",
+   "level": 2,
+   "heading": "Four evidence layers",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with Application: Callbacks, policy decisions, structured counters. Then consider WebSocket: Opcode, mask, close code, control payload."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with TCP: seq/ack, flags, payload length, stream state. Then consider Network: endpoints, interface, route, firewall counters."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain four evidence layers as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-17",
+   "level": 2,
+   "heading": "Separate the two TCP streams",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Client stream: Client ↔ Bridge :9001. Then consider Upgrade A: HTTP 101."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Pod stream: Bridge ↔ Pod :9100. Then consider Upgrade B: HTTP 101."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain separate the two tcp streams as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-18",
+   "level": 2,
+   "heading": "TCP fields that matter",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: Source/destination IP + port — endpoint identity. Then consider Checkpoint 2: Relative sequence number — first byte carried. Next Checkpoint 3: Acknowledgment number — next byte expected."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 4: TCP payload length — how far sequence advances. Then consider Checkpoint 5: SYN / FIN / RST flags — transport state. Next Checkpoint 6: Timestamp and capture point — ordering with known limitations."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain tcp fields that matter as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-19",
+   "level": 2,
+   "heading": "Decode the WebSocket control frame",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with FIN: Expected: 1; Why it matters: Control frames cannot fragment. Then consider Opcode: Expected: 0x8 / 0x9 / 0xA; Why it matters: Close / Ping / Pong. Next MASK: Expected: 1 from client role; Why it matters: Direction and compliance."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Length: Expected: ≤ 125; Why it matters: Control-frame validity. Then consider Close payload: Expected: code + UTF-8; Why it matters: Intent and reason."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain decode the websocket control frame as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-20",
+   "level": 2,
+   "heading": "Build one combined proxy timeline",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Observe: frame on source leg. Then consider Callback: component log. Next Decide: propagation policy."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Emit: frame/event other leg. Then consider Confirm: peer + transport."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain build one combined proxy timeline as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-21",
+   "level": 2,
+   "heading": "Case 01 before and after the fix",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with Before: Client Close 1000 ✓; Bridge reply ✓; Pod Close frame ✗; Pod sees abnormal ending."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with After: Client Close 1000 ✓; Bridge reply ✓; Bridge→Pod Close 1000 ✓; Pod reply + graceful ending ✓."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain case 01 before and after the fix as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-22",
+   "level": 2,
+   "heading": "Quiet versus dead",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a side-by-side decision. Start with Healthy but quiet: No application data; Ping sent; Matching Pong received; Return to healthy interval."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Silently offline: No FIN / RST / Close; Ping sent; No matching Pong by deadline; Declare failure."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain quiet versus dead as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-23",
+   "level": 2,
+   "heading": "Two legs, two liveness mechanisms",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a set of connected responsibilities. Start with Client-facing: idleTimeout=12 and sendPingsAutomatically=true. Then consider Pod-facing: Ping every 2 s; Pong deadline 2 s."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Diagnostic Client: Replies Pong with identical payload. Then consider Pod server: Replies to compliant masked Ping."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain two legs, two liveness mechanisms as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-24",
+   "level": 2,
+   "heading": "One outstanding Ping",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Healthy: interval timer. Then consider Send Ping: unique payload."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Await: pong deadline. Then consider Match Pong: back to healthy."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain one outstanding ping as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-25",
+   "level": 2,
+   "heading": "heartbeat_tick — the failure boundary",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a code path. Start with Code line 1: void heartbeat_tick() {. Then consider Code line 2: if (closed_ || !sock_ || !hs_done_ || close_sent_) return;. Next Code line 3: if (awaiting_pong_) {. After that Code line 4: fire_err(\"downstream WebSocket pong timeout\");. Finally Code line 5: force_close();. In parallel Reading cue: Two outcomes."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Reading cue: Matching Pong. Then consider Reading cue: → healthy interval. Next Reading cue: Deadline first. After that Reading cue: → explicit error. Finally Reading cue: → true abortive close."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain heartbeat_tick — the failure boundary as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-26",
+   "level": 2,
+   "heading": "Case 13 — blackhole the Client leg",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Healthy: Ping/Pong observed. Then consider DROP: Client flow both ways."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Timeout: Bridge detects silence. Then consider Propagate: Client 1006; Pod abort."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain case 13 — blackhole the client leg as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-27",
+   "level": 2,
+   "heading": "Case 14 — blackhole the Pod leg",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a causal sequence. Start with Healthy: downstream Ping/Pong. Then consider DROP: Pod flow both ways."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Timeout: explicit pong error. Then consider Propagate: Client Close 1011."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain case 14 — blackhole the pod leg as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-28",
+   "level": 2,
+   "heading": "Rules for a valid silent-offline test",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: Fix the source port so one flow can be matched.. Then consider Checkpoint 2: Wait for a known-good Ping/Pong baseline.. Next Checkpoint 3: DROP both directions for that flow only.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 4: Do not kill processes, down interfaces, or delete conntrack.. Then consider Checkpoint 5: Capture on the actual host interface.. Next Checkpoint 6: Delete and verify the exact rules after each case.."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain rules for a valid silent-offline test as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-29",
+   "level": 2,
+   "heading": "Acceptance targets and current status",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a decision matrix. Start with 13 Client silent offline: Required evidence: baseline Ping/Pong; 1006; Pod abort; no initiating FIN/RST; Repository status: Pending logs + pcaps."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with 14 Pod silent offline: Required evidence: baseline Ping/Pong; pong timeout; Client Close 1011; Repository status: Pending logs + pcaps."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain acceptance targets and current status as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-30",
+   "level": 2,
+   "heading": "Trace challenge",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Read this material as a operational checklist. Start with Checkpoint 1: Which endpoint was the WebSocket client on the Pod leg?. Then consider Checkpoint 2: Why is its Ping masked?. Next Checkpoint 3: What proves the path was healthy before fault injection?."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Start with Checkpoint 4: Who generated the downstream RST?. Then consider Checkpoint 5: Why can the Client receive 1011 even though the Pod did not send a Close?."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Packet interpretation begins with identity, not opcode. Record IP addresses, ports, capture point, and client/server role for each leg before decoding a mask bit or assigning an event to a process. Then reconstruct TCP bytes, decode WebSocket frames, and align the result with the application log. Skipping that order is how partial frames and the wrong stream become confident but false conclusions."
+    },
+    {
+     "kind": "paragraph",
+     "text": "When diagnosing silence, look for the challenge that made a response mandatory. A period with no application data is ambiguous; a Ping with no matching Pong by a configured deadline is bounded evidence. Also prove the path worked before fault injection, otherwise the test may only demonstrate a setup error."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "PRACTICE PROMPT\nWithout looking at the slide, explain trace challenge as trigger → state/evidence → action → observable result. Then name one misleading conclusion the evidence prevents."
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6-doc-31",
+   "level": 1,
+   "heading": "Session recap",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Start trace analysis by naming endpoints and separating the two TCP streams."
+    },
+    {
+     "kind": "paragraph",
+     "text": "TCP segments and WebSocket frames are not one-to-one; reassemble before decoding."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A valid Close frame is stronger protocol evidence than later FIN/ACK packets."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Silent loss requires active Ping/Pong and a deadline because local socket state may not change."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Cases 13 and 14 remain pending evidence in the repository and have explicit acceptance targets."
+    },
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "NEXT STEP\nDay 7 applies the same evidence discipline to a different failure class: a peer that is alive but too slow. We will compare uWebSockets' built-in backpressure controls with the explicit DownstreamClient queue policy."
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+{
+  "name": "websocket-course-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Recorded-lecture MP4 renderer for the 7-day 'Building Reliable WebSocket Systems' course",
+  "scripts": {
+    "dev": "remotion studio",
+    "build:content": "python3 pipeline/extract_scripts.py && python3 pipeline/extract_docs.py && python3 pipeline/render_slides.py",
+    "align": "python3 pipeline/align_voiceover.py",
+    "render": "remotion render",
+    "render:day1": "remotion render Day1 out/Day1.mp4",
+    "render:day2": "remotion render Day2 out/Day2.mp4",
+    "render:day3": "remotion render Day3 out/Day3.mp4",
+    "render:day4": "remotion render Day4 out/Day4.mp4",
+    "render:day5": "remotion render Day5 out/Day5.mp4",
+    "render:day6": "remotion render Day6 out/Day6.mp4",
+    "render:day7": "remotion render Day7 out/Day7.mp4",
+    "render:all": "for d in 1 2 3 4 5 6 7; do remotion render Day$d out/Day$d.mp4; done"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@remotion/cli": "4.0.496",
+    "@remotion/media-utils": "4.0.496",
+    "@remotion/zod-types": "4.0.496",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.496",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "typescript": "5.6.3"
+  }
+}

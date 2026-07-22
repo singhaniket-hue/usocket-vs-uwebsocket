@@ -1,0 +1,1087 @@
+{
+ "day": 2,
+ "title": "Day 2 — The Wire Format & Code",
+ "subtitle": "Frames, masking, the handshake, and sending & receiving",
+ "targetMinutes": 90,
+ "wpm": 130,
+ "totalSeconds": 5388.37,
+ "segments": [
+  {
+   "kind": "slide",
+   "slideNumber": 1,
+   "slideTitle": "Cover — Day 2",
+   "cueSeconds": 0,
+   "cues": [
+    "Open on the Day 2 title slide."
+   ],
+   "paragraphs": [
+    {
+     "text": "Welcome back, everyone. Day 2. This is the day it all pays off — today we open the actual file and start reading real code. And here's my prediction: it's going to feel much friendlier than you expect, because everything we read today is built directly on the four ideas we spent all of yesterday building. You've already met the concepts. Today we just watch them turn into C++.",
+     "pauseAfter": false,
+     "id": "d2-seg01-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 69,
+     "durationSeconds": 67.21,
+     "startSeconds": 0.0
+    },
+    {
+     "text": "Quick reminder of where we're headed. Yesterday we climbed a stack: a socket carrying a TCP byte stream, HTTP on top, a WebSocket upgrade, and the event loop driving it all. Today we're going to look at exactly how a message gets packaged up to travel across the wire, we'll meet a genuinely surprising rule about how the client has to send data, and then we'll walk the real code from connecting all the way through to sending and receiving live messages. Let's dive in.",
+     "pauseAfter": false,
+     "id": "d2-seg01-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 0
+     },
+     "words": 85,
+     "durationSeconds": 82.79,
+     "startSeconds": 67.21
+    }
+   ],
+   "id": "d2-seg01",
+   "slideImage": "slides/day2/slide-01.png",
+   "startSeconds": 0.0,
+   "durationSeconds": 150.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 2,
+   "slideTitle": "Where we are, and today's goal",
+   "cueSeconds": 150,
+   "cues": [
+    "Click to the recap/goal bullets."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let me anchor us with a thirty-second recap, because one idea from yesterday matters more than all the others today. Remember the golden rule? TCP gives you bytes, not messages. It's a firehose of correct bytes with no markers telling you where one message ends and the next begins. And I told you that finding those boundaries is our job. Well — today you find out exactly how we do that job.",
+     "pauseAfter": false,
+     "id": "d2-seg02-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 72,
+     "durationSeconds": 50.07,
+     "startSeconds": 150.0
+    },
+    {
+     "text": "So here's the plan for the next ninety minutes. First, we'll look at the precise byte-by-byte layout of a WebSocket message — the ‘frame.’ Then we'll meet that surprising rule: the client has to scramble every byte it sends, and I'll explain why. Then we'll read the function that builds a frame, and the loop that reads one back. And finally we'll walk the whole journey — from calling connect, through the handshake, to a live connection sending and receiving messages.",
+     "pauseAfter": false,
+     "id": "d2-seg02-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 81,
+     "durationSeconds": 56.32,
+     "startSeconds": 200.07
+    },
+    {
+     "text": "And one promise about the code: every single code box you see today is taken directly from the real file. I'm not showing you simplified pretend-code. It's the actual thing, and I'll translate it into plain English as we go. You don't need to memorise C++ trivia — you just need to follow the story each function is telling.",
+     "pauseAfter": false,
+     "id": "d2-seg02-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 41.03,
+     "startSeconds": 256.39
+    },
+    {
+     "text": "One more thing about how to watch a code slide, because it's a skill in itself. When I put code up, resist the urge to read the whole thing at once and panic. Instead, find the one line I'm pointing at, and just understand that line. Then the next. Code is read line by line, like sentences — not all at once, like a painting. If you ever feel lost, it just means you jumped ahead; come back to the line I'm on, and you'll be fine. We'll go slowly.",
+     "pauseAfter": false,
+     "id": "d2-seg02-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 90,
+     "durationSeconds": 62.58,
+     "startSeconds": 297.42
+    }
+   ],
+   "id": "d2-seg02",
+   "slideImage": "slides/day2/slide-02.png",
+   "startSeconds": 150.0,
+   "durationSeconds": 210.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 3,
+   "slideTitle": "Section 2 — The frame",
+   "cueSeconds": 360,
+   "cues": [
+    "Click to the Section 2 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "So let's solve yesterday's cliffhanger. TCP won't tell us where messages begin and end — so how does WebSocket fix that? The answer is a little structure called a frame. Let's take it apart.",
+     "pauseAfter": false,
+     "id": "d2-seg03-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 34,
+     "durationSeconds": 30.0,
+     "startSeconds": 360.0
+    }
+   ],
+   "id": "d2-seg03",
+   "slideImage": "slides/day2/slide-03.png",
+   "startSeconds": 360.0,
+   "durationSeconds": 30.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 4,
+   "slideTitle": "Anatomy of a frame",
+   "cueSeconds": 390,
+   "cues": [
+    "Click to the frame anatomy diagram. Point at each labelled block in turn."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the fix for the boundary problem. Because TCP won't tell you where a message ends, WebSocket wraps every single message in a small envelope called a frame. And the whole genius of the frame is in its header — the first couple of bytes — which tell the receiver everything it needs to know to pull exactly one message out of the byte stream.",
+     "pauseAfter": false,
+     "id": "d2-seg04-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 65,
+     "durationSeconds": 64.67,
+     "startSeconds": 390.0
+    },
+    {
+     "text": "Let me walk you across the diagram, left to right. The very first byte holds a few things packed together. There's a single bit called FIN, which answers ‘is this the last piece of the message?’ — because a big message can be split across several frames. And there's a four-bit number called the opcode, which answers ‘what kind of data is this?’ — is it text, is it binary, is it a special control message? We'll look at the opcodes in a second.",
+     "pauseAfter": false,
+     "id": "d2-seg04-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 84,
+     "durationSeconds": 83.57,
+     "startSeconds": 454.67
+    },
+    {
+     "text": "The second byte answers the most important question: how many bytes of payload are coming? The length. Plus one special bit called MASK, which we'll get to shortly. Then, depending on how big the message is, there may be a few extra length bytes. Then — for messages the client sends — there's a four-byte masking key. And finally, at the end, the payload itself: the actual message content.",
+     "pauseAfter": false,
+     "id": "d2-seg04-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 1
+     },
+     "words": 69,
+     "durationSeconds": 68.65,
+     "startSeconds": 538.24
+    },
+    {
+     "text": "So the shape is: a compact header that describes the message, followed by the message. And that is how the receiver solves the boundary problem — it reads the header, learns ‘this message is exactly 42 bytes long,’ counts off 42 bytes, and knows precisely where this message ends and the next frame begins. The header restores the boundaries that TCP threw away. Beautiful, simple, and it's the core of the whole protocol.",
+     "pauseAfter": false,
+     "id": "d2-seg04-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 73,
+     "durationSeconds": 72.63,
+     "startSeconds": 606.89
+    },
+    {
+     "text": "Let me put a number on the size of that header, because it'll matter. In the smallest case, it's just two bytes — one for FIN and opcode, one for the mask bit and length. For a client frame it grows because of the masking key and possibly the extra length bytes, up to about fourteen bytes at most. But the point is: it's tiny. A handful of bytes of overhead wrapping each message. WebSocket is deliberately lightweight — that little header is the entire price you pay to get message boundaries back, and it's a bargain compared to the alternatives.",
+     "pauseAfter": false,
+     "id": "d2-seg04-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 101,
+     "durationSeconds": 100.48,
+     "startSeconds": 679.52
+    }
+   ],
+   "id": "d2-seg04",
+   "slideImage": "slides/day2/slide-04.png",
+   "startSeconds": 390.0,
+   "durationSeconds": 390.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 5,
+   "slideTitle": "The opcode: what kind of frame?",
+   "cueSeconds": 780,
+   "cues": [
+    "Click to the three opcode cards."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let's zoom in on that opcode — the four bits that say what kind of frame this is. There's really only a handful of values that matter, and they fall into two families. Look at the three cards.",
+     "pauseAfter": false,
+     "id": "d2-seg05-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 38,
+     "durationSeconds": 41.91,
+     "startSeconds": 780.0
+    },
+    {
+     "text": "The first family is data frames — the frames that carry your actual message. Opcode 1 is TEXT, for a normal text message, the kind of thing that's human-readable. Opcode 2 is BINARY, for raw binary data — an image, a file, whatever. When one of these arrives, our client hands the contents straight to your code, through that on_message hook we talked about yesterday. These are the frames you care about most of the time.",
+     "pauseAfter": false,
+     "id": "d2-seg05-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 76,
+     "durationSeconds": 83.82,
+     "startSeconds": 821.91
+    },
+    {
+     "text": "The second family is control frames, and these aren't about delivering your data — they're about managing the connection itself. Opcode 8 is CLOSE, which is one side politely saying ‘I'm closing now,’ and it can carry a little status code explaining why. Opcode 9 is PING and opcode 10, written as hex A, is PONG. A ping is basically ‘are you still there?’, and the rule is that whoever receives a ping must answer it with a pong. That ping-pong exchange is how we'll keep connections alive and detect dead ones — but that's a Day 3 topic, so just file it away for now.",
+     "pauseAfter": false,
+     "id": "d2-seg05-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 1
+     },
+     "words": 106,
+     "durationSeconds": 116.91,
+     "startSeconds": 905.74
+    },
+    {
+     "text": "One important detail about control frames: they're kept small — at most 125 bytes of payload — because they're meant to be quick, lightweight housekeeping messages, not a way to shovel data. Keep that 125-byte limit in the back of your mind; it'll explain a piece of code we see later today.",
+     "pauseAfter": false,
+     "id": "d2-seg05-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 52,
+     "durationSeconds": 57.35,
+     "startSeconds": 1022.65
+    }
+   ],
+   "id": "d2-seg05",
+   "slideImage": "slides/day2/slide-05.png",
+   "startSeconds": 780.0,
+   "durationSeconds": 300.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 6,
+   "slideTitle": "The length: a 7-bit field that can escape",
+   "cueSeconds": 1080,
+   "cues": [
+    "Click to the length-encoding diagram."
+   ],
+   "paragraphs": [
+    {
+     "text": "Now, the length field is cleverer than it looks, and it's worth understanding because we'll see it in the code twice — once when we write it, once when we read it. The basic length lives in just seven bits of that second byte. But here's the problem: seven bits can only count up to 127. And real messages are obviously way bigger than 127 bytes. So how do you fit a huge length into a tiny field?",
+     "pauseAfter": false,
+     "id": "d2-seg06-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 78,
+     "durationSeconds": 84.17,
+     "startSeconds": 1080.0
+    },
+    {
+     "text": "The answer is a neat trick: two of the values are used as escape codes — signals that mean ‘the real number is somewhere else.’ Look at the diagram. If that seven-bit value is anywhere from 0 to 125, then great — that is the length, plain and simple, use it directly. But if the value is exactly 126, that's a signal that means ‘I'm too big to fit here — read the next two bytes to get my real length,’ which lets us describe messages up to about 65,000 bytes. And if the value is exactly 127, that means ‘I'm really big — read the next eight bytes for my length,’ which covers essentially any size you'll ever need.",
+     "pauseAfter": false,
+     "id": "d2-seg06-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 120,
+     "durationSeconds": 129.5,
+     "startSeconds": 1164.17
+    },
+    {
+     "text": "So the seven-bit field is doing double duty: for small messages it's the length itself, and for bigger messages it's an escape code pointing at where the real length lives. It's an elegant way to keep the common case — small messages — as compact as possible, while still handling the giants. And when we read the code, you'll see our frame-builder writes exactly these three cases, and our frame-reader reads exactly these three cases back. Same rules, both directions.",
+     "pauseAfter": false,
+     "id": "d2-seg06-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 80,
+     "durationSeconds": 86.33,
+     "startSeconds": 1293.67
+    }
+   ],
+   "id": "d2-seg06",
+   "slideImage": "slides/day2/slide-06.png",
+   "startSeconds": 1080.0,
+   "durationSeconds": 300.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 7,
+   "slideTitle": "Section 3 — Masking",
+   "cueSeconds": 1380,
+   "cues": [
+    "Click to the Section 3 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "Okay. Now for the rule I keep teasing — the one that surprises everybody the first time they hear it. It's about how the client has to send its data. And it's called masking.",
+     "pauseAfter": false,
+     "id": "d2-seg07-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 34,
+     "durationSeconds": 30.0,
+     "startSeconds": 1380.0
+    }
+   ],
+   "id": "d2-seg07",
+   "slideImage": "slides/day2/slide-07.png",
+   "startSeconds": 1380.0,
+   "durationSeconds": 30.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 8,
+   "slideTitle": "The asymmetric rule",
+   "cueSeconds": 1410,
+   "cues": [
+    "Click to the client-masks diagram."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the surprising rule, stated plainly: every single frame that a client sends must be ‘masked’ — which means scrambled in a specific, reversible way. And here's the twist that makes it feel weird: frames that a server sends must not be masked. It's asymmetric. The client scrambles; the server doesn't. Look at the diagram — client to server, masked, required. Server to client, not masked.",
+     "pauseAfter": false,
+     "id": "d2-seg08-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 66,
+     "durationSeconds": 72.6,
+     "startSeconds": 1410.0
+    },
+    {
+     "text": "Naturally your next question is ‘why on earth would you require that?’ And it's a great question, because on the surface it sounds pointless — the scrambling isn't even encryption, it doesn't hide anything, since the key travels right alongside the data. So what's it for?",
+     "pauseAfter": false,
+     "id": "d2-seg08-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 46,
+     "durationSeconds": 50.6,
+     "startSeconds": 1482.6
+    },
+    {
+     "text": "The answer is a security story about the messy middle of the internet. Between a client and a server there are often ‘proxies’ — intermediate machines that cache and forward traffic. Some old, poorly-written proxies would peek at the bytes flowing through and try to be clever about them. And a malicious web page could exploit that: it could craft its outgoing bytes to look like a fake HTTP request, tricking a dumb proxy into caching poison that later gets served to other people. It's called cache poisoning. The fix is masking: because the client scrambles every frame with a fresh random key each time, its bytes are unpredictable, so an attacker can't craft those precise poisonous bytes anymore. The randomness defuses the whole attack.",
+     "pauseAfter": false,
+     "id": "d2-seg08-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 125,
+     "durationSeconds": 137.5,
+     "startSeconds": 1533.2
+    },
+    {
+     "text": "So it's not about secrecy — it's about making client traffic unpredictable enough that it can't be weaponised against old proxies. And the practical consequence for our code is simple and worth remembering: our frame-builder always masks, and our frame-reader never expects a mask coming back, because servers don't mask. Let's see how the scrambling actually works — it's simpler than it sounds.",
+     "pauseAfter": false,
+     "id": "d2-seg08-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 63,
+     "durationSeconds": 69.3,
+     "startSeconds": 1670.7
+    }
+   ],
+   "id": "d2-seg08",
+   "slideImage": "slides/day2/slide-08.png",
+   "startSeconds": 1410.0,
+   "durationSeconds": 330.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 9,
+   "slideTitle": "Masking is one XOR per byte",
+   "cueSeconds": 1740,
+   "cues": [
+    "Click to the masking (XOR) diagram."
+   ],
+   "paragraphs": [
+    {
+     "text": "The masking itself is genuinely simple — it's one small operation repeated over every byte. Here's the recipe. First, you pick four random bytes; that's your masking key for this one frame. Then, for each byte of your message, you combine it with one byte of the key using an operation called XOR. And the key just cycles — byte 0 of your message uses key byte 0, byte 1 uses key byte 1, byte 4 wraps back around to key byte 0 again, and so on, round and round every four bytes. The slide shows it: the formula at the bottom is ‘output equals payload XOR key, cycling every four.’",
+     "pauseAfter": false,
+     "id": "d2-seg09-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 111,
+     "durationSeconds": 130.16,
+     "startSeconds": 1740.0
+    },
+    {
+     "text": "Now, if you're not fully comfortable with XOR, here's the one magical property that makes this work: XOR is its own inverse. If you XOR a byte with the key, you get scrambled nonsense. But if you XOR that nonsense with the same key again, you get your original byte right back. Do it once, it scrambles; do it twice with the same key, it un-scrambles. That's the whole trick.",
+     "pauseAfter": false,
+     "id": "d2-seg09-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 70,
+     "durationSeconds": 82.08,
+     "startSeconds": 1870.16
+    },
+    {
+     "text": "So the client scrambles its message by XOR-ing with a random key, and it sends the key along in the frame — remember, secrecy isn't the point. The server receives the scrambled bytes and the key, applies the exact same XOR operation, and — because XOR undoes itself — instantly recovers the original message. Simple, fast, and it makes the client's bytes unpredictable, which is the entire security goal.",
+     "pauseAfter": false,
+     "id": "d2-seg09-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 69,
+     "durationSeconds": 80.91,
+     "startSeconds": 1952.25
+    },
+    {
+     "text": "In our code, those random key bytes come from a little random-number helper. And that same source of randomness feeds two things: the four-byte mask on every frame, and the sixteen random bytes for that handshake key we discussed yesterday. Same randomness, two jobs. Alright — now let's actually read the function that does all of this.",
+     "pauseAfter": false,
+     "id": "d2-seg09-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "base64",
+      "step": 0
+     },
+     "words": 57,
+     "durationSeconds": 66.84,
+     "startSeconds": 2033.16
+    }
+   ],
+   "id": "d2-seg09",
+   "slideImage": "slides/day2/slide-09.png",
+   "startSeconds": 1740.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 10,
+   "slideTitle": "make_ws_frame() — the masking step",
+   "cueSeconds": 2100,
+   "cues": [
+    "Click to the make_ws_frame code slide. Give them a moment to read; then point at the mask array, then the loop."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's our first real function — make_ws_frame, the function that turns a message into on-the-wire bytes. I'm showing you the tail end of it, the masking step, because it's the payoff of everything we just discussed. Take a second to read it. [pause] Okay, let me walk you through it.",
+     "pauseAfter": false,
+     "id": "d2-seg10-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 50,
+     "durationSeconds": 46.46,
+     "startSeconds": 2100.0
+    },
+    {
+     "text": "The full function has three parts, and the panel on the right summarises them. First, it writes that opening byte — the FIN bit, which it sets with the value hex-80 to say ‘this is the final frame,’ combined with the opcode. Second, it writes the length using exactly the three cases we just saw — small, medium with the 126 escape, or large with the 127 escape. And notice — this is on the right — the MASK bit gets set every single time, because we're the client and we always mask. No exceptions.",
+     "pauseAfter": false,
+     "id": "d2-seg10-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 95,
+     "durationSeconds": 88.27,
+     "startSeconds": 2146.46
+    },
+    {
+     "text": "Now the part on screen — the third part, the masking. Look at the top: it creates an array of four bytes and fills each one with a random value from that little random helper. That's the masking key for this frame, freshly random. Then it appends those four key bytes into the frame — sending the key along, as we said. And then the loop, at the bottom: for every byte in the payload, it appends that byte XOR-ed with mask[i mod 4] — the message byte combined with the cycling key byte. That single line, ‘payload i, XOR, mask i mod 4,’ is exactly the formula from the diagram a moment ago, now in real C++.",
+     "pauseAfter": false,
+     "id": "d2-seg10-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 1
+     },
+     "words": 118,
+     "durationSeconds": 109.65,
+     "startSeconds": 2234.73
+    },
+    {
+     "text": "And here's why this one function matters so much: every outbound frame flows through it. When you call send, it calls make_ws_frame. The heartbeat calls it to build a ping. A pong reply calls it. Even the close message is built on top of it. One function, and every single byte the client ever sends goes through it. Learn this one, and you understand all of the client's output.",
+     "pauseAfter": false,
+     "id": "d2-seg10-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 69,
+     "durationSeconds": 64.12,
+     "startSeconds": 2344.38
+    },
+    {
+     "text": "One small C++ detail worth pointing at, because it shows the care in this code. Right at the start of the function, before it writes anything, it reserves space in the buffer — payload size plus about ten bytes for the header. Why bother? Because without it, as the buffer grows byte by byte, C++ might have to stop and reallocate memory partway through, several times. Reserving the space up front means it allocates once and fills it smoothly. It's a tiny line, easy to skip over, but it's the kind of thing that makes this code fast under real load. You'll see this reserve-then-fill habit in a few places — it's a mark of someone who cared about performance.",
+     "pauseAfter": false,
+     "id": "d2-seg10-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 120,
+     "durationSeconds": 111.5,
+     "startSeconds": 2408.5
+    }
+   ],
+   "id": "d2-seg10",
+   "slideImage": "slides/day2/slide-10.png",
+   "startSeconds": 2100.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 11,
+   "slideTitle": "Section 4 — Handshake & connecting",
+   "cueSeconds": 2520,
+   "cues": [
+    "Click to the Section 4 divider. We're near halfway — a natural spot for a quick breath."
+   ],
+   "paragraphs": [
+    {
+     "text": "We're about at the halfway point — good moment for a breath. Now let's zoom out from single frames and follow the whole journey: how does the client get from ‘I'd like to connect’ all the way to a live, message-passing WebSocket? Let's trace the path.",
+     "pauseAfter": false,
+     "id": "d2-seg11-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 46,
+     "durationSeconds": 120.0,
+     "startSeconds": 2520.0
+    }
+   ],
+   "id": "d2-seg11",
+   "slideImage": "slides/day2/slide-11.png",
+   "startSeconds": 2520.0,
+   "durationSeconds": 120.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 12,
+   "slideTitle": "The handshake flow",
+   "cueSeconds": 2640,
+   "cues": [
+    "Click to the handshake flow diagram. Trace the boxes left to right."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the whole flow on one slide, and it ties yesterday's concepts to today's code. Follow the boxes left to right. It starts when you call connect — that creates the machinery and kicks off the TCP handshake we learned about yesterday, the SYN-SYN-ACK dance. When that TCP connection comes up, uSockets calls our cb_open — and that's where we write out the HTTP upgrade request, asking to switch protocols. Then the server's reply starts arriving in cb_data, where we pile the bytes up and check: do we see the ‘101’ and that blank line yet? That's check_101. And once we do — the connection is open! We tell your code, we start the heartbeat, and we're live.",
+     "pauseAfter": false,
+     "id": "d2-seg12-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 118,
+     "durationSeconds": 136.68,
+     "startSeconds": 2640.0
+    },
+    {
+     "text": "There's one subtle thing worth calling out, shown by that little loop-back arrow. The server's reply might not all arrive at once — remember, TCP delivers bytes in chunks. So if check_101 looks and the full response isn't there yet, we don't panic; we just wait for the next chunk of bytes and check again. Patience is built in.",
+     "pauseAfter": false,
+     "id": "d2-seg12-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 59,
+     "durationSeconds": 68.34,
+     "startSeconds": 2776.68
+    },
+    {
+     "text": "And notice the ‘before and after’ at the bottom, because it's a lovely detail. Before the handshake finishes, if you try to send a message, the client can't legally frame it yet — so it quietly queues your message for later. After the handshake finishes, sends go out immediately, and the heartbeat timer starts ticking. The same send call behaves differently depending on which side of the handshake you're on. Keep that in mind — we'll see it in the code shortly.",
+     "pauseAfter": false,
+     "id": "d2-seg12-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "tcp-handshake",
+      "step": 0
+     },
+     "words": 82,
+     "durationSeconds": 94.98,
+     "startSeconds": 2845.02
+    }
+   ],
+   "id": "d2-seg12",
+   "slideImage": "slides/day2/slide-12.png",
+   "startSeconds": 2640.0,
+   "durationSeconds": 300.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 13,
+   "slideTitle": "connect() — register callbacks & dial",
+   "cueSeconds": 2940,
+   "cues": [
+    "Click to the connect() code slide. Let them read, then point at the on_* lines, then the connect call."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let's read connect. Take a moment. [pause] Now — remember yesterday's big lesson about the event loop? That the whole program is a set of reactions to events, not a top-to-bottom script? This function is where that gets set up, and you can see it right here.",
+     "pauseAfter": false,
+     "id": "d2-seg13-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 47,
+     "durationSeconds": 45.17,
+     "startSeconds": 2940.0
+    },
+    {
+     "text": "The first thing it does is create a socket context — that's uSockets' container for a connection and its behaviour. Then comes the heart of it: that block of lines that all start with us_socket_context_on_something. Read them out — on-open, on-data, on-writable, on-close, on-timeout, on-connect-error. Each one is us saying to uSockets: ‘when this event happens, call this function of mine.’ We're registering a callback for every kind of event that can occur. This block, right here, is the program — from this point on, we only ever run when uSockets calls one of these.",
+     "pauseAfter": false,
+     "id": "d2-seg13-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 95,
+     "durationSeconds": 91.3,
+     "startSeconds": 2985.17
+    },
+    {
+     "text": "Then, near the bottom, us_socket_context_connect — that's the line that actually dials out and starts the TCP handshake. And right after it, ext arrow owner equals this. That little line is important: it stashes a pointer to our client object inside the socket's own memory, so that later, when a plain C callback fires, it can find its way back to the right C++ object. That's the C-to-C++ bridge I mentioned yesterday.",
+     "pauseAfter": false,
+     "id": "d2-seg13-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "bridge",
+      "step": 0
+     },
+     "words": 72,
+     "durationSeconds": 69.2,
+     "startSeconds": 3076.48
+    },
+    {
+     "text": "You'll also spot, just before the dial, a line setting something called tl_pending. I want you to notice it, but I'm going to make you wait for the full explanation — it's a subtle and honestly delightful little safety trick, and it's the grand finale of Day 3. For now: it's a fallback for a tricky timing situation. And one more thing this function does, up top, that I'll mention: it does a quick sanity check that your addresses make sense — that you're not trying to mix an IPv4 and an IPv6 address, which can't work. A small, thoughtful guard.",
+     "pauseAfter": false,
+     "id": "d2-seg13-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 101,
+     "durationSeconds": 97.07,
+     "startSeconds": 3145.68
+    },
+    {
+     "text": "Let me also name why the callbacks have to be registered before we dial, not after — because it seems like a small ordering thing but it's actually essential. Remember the event loop: things happen the moment they're ready. For a fast, nearby server, the connection could succeed almost instantly — before the next line of our code even runs. So if we dialed first and registered our callbacks afterward, the ‘connection opened’ event could fire into a void, with no handler set up to catch it. By registering everything first, we guarantee that no matter how fast the connection comes up, there's always a callback ready and waiting. Set the traps, then release the mouse — never the other way around.",
+     "pauseAfter": false,
+     "id": "d2-seg13-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 122,
+     "durationSeconds": 117.25,
+     "startSeconds": 3242.75
+    }
+   ],
+   "id": "d2-seg13",
+   "slideImage": "slides/day2/slide-13.png",
+   "startSeconds": 2940.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 14,
+   "slideTitle": "cb_open — send the upgrade request",
+   "cueSeconds": 3360,
+   "cues": [
+    "Click to the cb_open code slide. Point at the first three lines, then the write."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's cb_open — the callback that runs the instant the TCP connection is established. And I want you to look at its shape, because — and this is a real gift — every single callback in this file follows this exact same three-step opening. Learn it once here, and you can read all of them.",
+     "pauseAfter": false,
+     "id": "d2-seg14-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 55,
+     "durationSeconds": 83.09,
+     "startSeconds": 3360.0
+    },
+    {
+     "text": "Step one, the first couple of lines: it grabs that pointer we stashed, the one linking back to our client object, and it recovers ‘self’ — a reference to the right client. There's that tl_pending fallback showing up again, quietly catching a tricky case. Step two: if for some reason there's no owner, it just bails out safely. And step three: now that it has ‘self’, it does the actual work. And you can guess what that work is from yesterday — it builds the HTTP upgrade request and writes it straight out to the socket.",
+     "pauseAfter": false,
+     "id": "d2-seg14-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 0
+     },
+     "words": 96,
+     "durationSeconds": 145.04,
+     "startSeconds": 3443.09
+    },
+    {
+     "text": "That upgrade_request call builds exactly the text we discussed yesterday — the GET line, the Host header, the special Upgrade and Connection headers, and the Sec-WebSocket-Key. There's even a little detail where, if the host is an IPv6 address, it wraps it in square brackets, because that's the rule for IPv6 in a Host header. Small, correct touches everywhere.",
+     "pauseAfter": false,
+     "id": "d2-seg14-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "base64",
+      "step": 0
+     },
+     "words": 59,
+     "durationSeconds": 89.14,
+     "startSeconds": 3588.13
+    },
+    {
+     "text": "But the big takeaway from this slide is the pattern. Static function, recover ‘self’ from the socket's memory, bail if there's no owner, then do the work. Every callback — cb_data, cb_writable, cb_close, all of them — opens this exact same way. So once you're comfortable reading cb_open, you're genuinely comfortable reading every callback in the file. That's a huge chunk of the code demystified in one go.",
+     "pauseAfter": false,
+     "id": "d2-seg14-p04",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d2-doc-14"
+     },
+     "words": 68,
+     "durationSeconds": 102.73,
+     "startSeconds": 3677.27
+    }
+   ],
+   "id": "d2-seg14",
+   "slideImage": "slides/day2/slide-14.png",
+   "startSeconds": 3360.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 15,
+   "slideTitle": "cb_data — catch the 101, then switch modes",
+   "cueSeconds": 3780,
+   "cues": [
+    "Click to the cb_data code slide. This one has two branches — point at the 'if not hs_done' branch first."
+   ],
+   "paragraphs": [
+    {
+     "text": "Now cb_data — this is where the server's bytes arrive, and it's a little richer because it has two modes. Give it a read. [pause] The key is that big ‘if’ at the top: ‘if the handshake is not done yet,’ we're in handshake mode; otherwise, down in the ‘else,’ we're in normal message mode. Same function, two jobs, depending on where we are in the connection's life.",
+     "pauseAfter": false,
+     "id": "d2-seg15-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 68,
+     "durationSeconds": 62.91,
+     "startSeconds": 3780.0
+    },
+    {
+     "text": "Let's trace the handshake branch, the top one, because it's doing the interesting work. First, it appends whatever bytes just arrived onto our receiving buffer — because, remember, the reply might come in several chunks, so we accumulate. Then it calls check_101. And when that finally succeeds — when we've got both the 101 and the blank line — it does a tidy little sequence of six things. It splits off any leftover bytes that came after the headers. It marks the handshake done. It starts the heartbeat. It fires your open_cb, so your code learns the connection is live. And then it flushes — remember those messages that got queued because you tried to send before we were ready? Now it sends them all.",
+     "pauseAfter": false,
+     "id": "d2-seg15-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d2-doc-19"
+     },
+     "words": 125,
+     "durationSeconds": 115.64,
+     "startSeconds": 3842.91
+    },
+    {
+     "text": "And the sixth step is my favourite little detail — look at the last line of that branch. Sometimes a server is so fast that it glues a WebSocket frame onto the very tail end of its 101 response, arriving in the same chunk of bytes. A naive client would just throw those leftover bytes away and lose the message. But not ours — it takes those leftover bytes and feeds them straight into the frame reader, so nothing is ever lost. That's the kind of careful, real-world detail that separates toy code from production code.",
+     "pauseAfter": false,
+     "id": "d2-seg15-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "upgrade",
+      "step": 0
+     },
+     "words": 96,
+     "durationSeconds": 88.81,
+     "startSeconds": 3958.55
+    },
+    {
+     "text": "And the ‘else’ branch, once the handshake's behind us? It's beautifully simple: append the new bytes to the buffer, and call the frame reader. Every future chunk of data just does that. The handshake code never runs again for this connection — we've switched modes for good.",
+     "pauseAfter": false,
+     "id": "d2-seg15-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 47,
+     "durationSeconds": 43.48,
+     "startSeconds": 4047.36
+    },
+    {
+     "text": "I want to draw out one design lesson from this function, because it applies to the whole file. Notice how the same incoming bytes are interpreted completely differently depending on a single flag — ‘is the handshake done?’ Before, they're HTTP text; after, they're WebSocket frames. This is a theme you'll see again and again: the client's behaviour is governed by a small set of state flags that get set on one event and checked on another. There's no giant master function orchestrating everything. Instead, little handlers cooperate by reading and writing shared flags. On Day 3 we'll see this taken to its logical conclusion, where a handful of booleans basically are the brain of the whole client.",
+     "pauseAfter": false,
+     "id": "d2-seg15-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 118,
+     "durationSeconds": 109.16,
+     "startSeconds": 4090.84
+    }
+   ],
+   "id": "d2-seg15",
+   "slideImage": "slides/day2/slide-15.png",
+   "startSeconds": 3780.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 16,
+   "slideTitle": "send() & write_raw() — timing + backpressure",
+   "cueSeconds": 4200,
+   "cues": [
+    "Click to the send/write_raw code slide."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let's look at sending, because it's short and it respects that timing we keep mentioning. Here's send at the top. First line: a guard — if there's no socket, or we're closed, or we've already started closing, it just does nothing, because there's nothing safe to send on. Then the timing check: ‘if the handshake is not done,’ it pushes your message onto a queue and returns — that's the queuing behaviour we saw, holding your message until we're ready. And otherwise — the handshake is done — it frames your message with make_ws_frame, our friend from earlier, and hands the bytes to write_raw.",
+     "pauseAfter": false,
+     "id": "d2-seg16-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 104,
+     "durationSeconds": 135.65,
+     "startSeconds": 4200.0
+    },
+    {
+     "text": "Now write_raw, at the bottom, is our single doorway out to the network — every byte leaves through here. And it already hints at the big topic we'll finish on Day 3, which is called backpressure. Watch what it does: it tries to write the bytes to the socket immediately. But here's the thing that surprises people — a socket might accept only part of your bytes right now, if the network is congested. It's like a pipe that's temporarily full. So write_raw checks: did all my bytes go out? And if not — if the socket could only take some — it stashes the leftover bytes in a buffer called out_buffer to send later, when the socket has room again.",
+     "pauseAfter": false,
+     "id": "d2-seg16-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d2-doc-20"
+     },
+     "words": 121,
+     "durationSeconds": 157.83,
+     "startSeconds": 4335.65
+    },
+    {
+     "text": "I'm not going to fully unpack backpressure today — that's a Day 3 headline. But I want you to see the seed of it right here: we never freeze waiting for the network to catch up. We write what we can, stash the rest, and move on. On Day 3 we'll see the other half — the callback that drains that buffer when the socket reopens. For now, just notice that even sending, which sounds trivial, has this careful ‘what if it doesn't all fit’ handling built in. Real networks are messy, and this code respects that.",
+     "pauseAfter": false,
+     "id": "d2-seg16-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 97,
+     "durationSeconds": 126.52,
+     "startSeconds": 4493.48
+    }
+   ],
+   "id": "d2-seg16",
+   "slideImage": "slides/day2/slide-16.png",
+   "startSeconds": 4200.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 17,
+   "slideTitle": "Section 5 — Receiving",
+   "cueSeconds": 4620,
+   "cues": [
+    "Click to the Section 5 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "We've built frames and sent them. Now for the other direction — receiving. This is where we finally, directly solve yesterday's boundary problem in code. Let's look at the function that carves messages out of the byte stream.",
+     "pauseAfter": false,
+     "id": "d2-seg17-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 38,
+     "durationSeconds": 90.0,
+     "startSeconds": 4620.0
+    }
+   ],
+   "id": "d2-seg17",
+   "slideImage": "slides/day2/slide-17.png",
+   "startSeconds": 4620.0,
+   "durationSeconds": 90.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 18,
+   "slideTitle": "The parse loop",
+   "cueSeconds": 4710,
+   "cues": [
+    "Click to the dispatch diagram."
+   ],
+   "paragraphs": [
+    {
+     "text": "This is dispatch_frames, and it's the mirror image of the frame-builder. Its job is to look at the pile of bytes in our receiving buffer and peel off complete messages, one at a time. And the diagram captures the two situations it has to handle gracefully.",
+     "pauseAfter": false,
+     "id": "d2-seg18-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 46,
+     "durationSeconds": 54.24,
+     "startSeconds": 4710.0
+    },
+    {
+     "text": "It's a loop, because — look at the top of the diagram — one chunk of bytes from TCP might contain several small frames all packed together. Frame A, frame B, and so on. So it keeps peeling them off, one after another, as long as there are complete frames to peel. But it also has to handle the other situation, shown in red: sometimes the buffer ends with only half a frame — the rest hasn't arrived yet. And the crucial, correct behaviour there is to simply stop and wait. Don't guess, don't error out — just leave the half-frame in the buffer and wait for the next chunk of bytes to complete it. That patience is the whole art of reading from TCP.",
+     "pauseAfter": false,
+     "id": "d2-seg18-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 125,
+     "durationSeconds": 147.38,
+     "startSeconds": 4764.24
+    },
+    {
+     "text": "So the loop's logic, in plain English, is: is there a complete frame at the front of the buffer? If yes, take it, act on it, and advance. If no — if only part of a frame is here — stop, and we'll be called again when more bytes arrive. Let's read the actual code that does this.",
+     "pauseAfter": false,
+     "id": "d2-seg18-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 58,
+     "durationSeconds": 68.38,
+     "startSeconds": 4911.62
+    }
+   ],
+   "id": "d2-seg18",
+   "slideImage": "slides/day2/slide-18.png",
+   "startSeconds": 4710.0,
+   "durationSeconds": 270.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 19,
+   "slideTitle": "dispatch_frames() — read the header",
+   "cueSeconds": 4980,
+   "cues": [
+    "Click to the dispatch code slide. Point at the length-escape lines, then the 'break' lines."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the core of the parse loop. Take a moment to read it. [pause] This is Figure — the frame anatomy — read in reverse. Where the builder wrote the header, this reads it.",
+     "pauseAfter": false,
+     "id": "d2-seg19-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 34,
+     "durationSeconds": 21.38,
+     "startSeconds": 4980.0
+    },
+    {
+     "text": "Follow along. It pulls the opcode out of the first byte, and the seven-bit length out of the second byte. Then — see those two ‘if’ lines? — it handles the escape codes exactly as we discussed: if the length was 126, read the real length from the next two bytes; if it was 127, read it from the next eight. Same three cases as the builder, just in reverse. Symmetry everywhere.",
+     "pauseAfter": false,
+     "id": "d2-seg19-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "frame-anatomy",
+      "step": 0
+     },
+     "words": 72,
+     "durationSeconds": 45.28,
+     "startSeconds": 5001.38
+    },
+    {
+     "text": "But now look at the lines with break — these are the most important lines in the whole function, and they're the heart of correct TCP handling. Each break says: ‘if the full header hasn't arrived yet, or the full payload hasn't arrived yet — stop the loop.’ That's the ‘half a frame’ case from the diagram. We stop, we leave what we have in the buffer, and we trust that cb_data will call us again when more bytes come. Those little break statements are how we never, ever misread a partial message.",
+     "pauseAfter": false,
+     "id": "d2-seg19-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 93,
+     "durationSeconds": 58.49,
+     "startSeconds": 5046.67
+    },
+    {
+     "text": "Two more details before we move on. Notice there's no unmasking here — and you know why now: server frames aren't masked, so there's nothing to un-scramble. And at the very bottom, after the loop finishes, there's a single line that erases all the consumed bytes from the buffer in one go, rather than erasing each frame one at a time. That's a small performance choice — it keeps things fast even when a hundred little frames arrive at once. Once a frame is complete, by the way, text and binary go to your on_message hook, a ping gets answered with a pong, and close and pong feed the Day 3 machinery. But the reading — the careful, patient carving of messages out of the byte stream — that's this function, and now you've read it.",
+     "pauseAfter": false,
+     "id": "d2-seg19-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 136,
+     "durationSeconds": 85.53,
+     "startSeconds": 5105.16
+    },
+    {
+     "text": "Let me linger on that ‘erase once at the end’ trick for a second, because it's genuinely clever and it comes back on Day 3. Instead of chopping each frame off the front of the buffer as it's consumed — which would force the remaining bytes to shuffle down every single time, over and over — the loop just keeps a little marker, an offset, tracking how far it's read. It walks that marker forward as it consumes frames, and only at the very end does it do one single cleanup of everything before the marker. Move a bookmark cheaply, tidy up once. It's a lovely little pattern, and — spoiler — you'll see the exact same idea used for outgoing data on Day 3. Spotting a repeated pattern like that is how a big, intimidating file quietly shrinks in your mind.",
+     "pauseAfter": false,
+     "id": "d2-seg19-p05",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 142,
+     "durationSeconds": 89.31,
+     "startSeconds": 5190.69
+    }
+   ],
+   "id": "d2-seg19",
+   "slideImage": "slides/day2/slide-19.png",
+   "startSeconds": 4980.0,
+   "durationSeconds": 300.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 20,
+   "slideTitle": "Recap & close",
+   "cueSeconds": 5280,
+   "cues": [
+    "Click to the final takeaway slide."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let's wrap up Day 2. Look how much real code you just read and understood. You now know the byte-by-byte anatomy of a frame — FIN, opcode, length with its escape codes, and the payload. You know the surprising masking rule and why it exists. You've read make_ws_frame, which builds every outbound frame, and dispatch_frames, which patiently reads them back. And you've walked the entire journey — connect, then cb_open sending the upgrade, then cb_data catching the 101 and switching modes, and send queuing before the handshake and writing after it.",
+     "pauseAfter": false,
+     "id": "d2-seg20-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 91,
+     "durationSeconds": 42.0,
+     "startSeconds": 5280.0
+    },
+    {
+     "text": "That's the beating heart of the client, and you can read it. But I left three threads deliberately dangling, and those three are Day 3. There's the heartbeat — that ping-and-pong machinery for proving the connection is still alive. There's closing — the polite handshake for shutting down cleanly, plus the emergency kill switch. And there's backpressure — the full story of what happens when the network is too slow to take our data. Plus, at last, the explanation of that mysterious thread_local trick.",
+     "pauseAfter": false,
+     "id": "d2-seg20-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 84,
+     "durationSeconds": 38.77,
+     "startSeconds": 5322.0
+    },
+    {
+     "text": "So next time we make this client genuinely production-ready — we handle all the messy, real-world cases that separate code that works in a demo from code that works at three in the morning under load. Great work today. You read real systems code and followed it. See you at Day 3.",
+     "pauseAfter": true,
+     "id": "d2-seg20-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 52,
+     "durationSeconds": 25.6,
+     "startSeconds": 5360.77
+    }
+   ],
+   "id": "d2-seg20",
+   "slideImage": "slides/day2/slide-20.png",
+   "startSeconds": 5280.0,
+   "durationSeconds": 108.37
+  }
+ ]
+}

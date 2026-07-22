@@ -1,0 +1,1069 @@
+{
+ "day": 3,
+ "title": "Day 3 — Robustness & Code",
+ "subtitle": "Backpressure, heartbeats, closing, and the thread_local trick",
+ "targetMinutes": 90,
+ "wpm": 130,
+ "totalSeconds": 5522.22,
+ "segments": [
+  {
+   "kind": "slide",
+   "slideNumber": 1,
+   "slideTitle": "Cover — Day 3",
+   "cueSeconds": 0,
+   "cues": [
+    "Open on the Day 3 title slide."
+   ],
+   "paragraphs": [
+    {
+     "text": "Welcome to Day 3 — the finale. And congratulations, because by the end of yesterday you could already read the beating heart of this client: how it frames messages, how it connects, how it sends and receives. That's genuinely most of the file. So what's left? What's left is everything that makes the difference between code that works in a nice, calm demo, and code that survives the real world — a congested network, a peer that silently dies, a connection that has to be torn down cleanly at three in the morning under load.",
+     "pauseAfter": false,
+     "id": "d3-seg01-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 95,
+     "durationSeconds": 90.76,
+     "startSeconds": 0.0
+    },
+    {
+     "text": "That's today. The unglamorous, absolutely essential machinery of robustness. And it's my favourite day, because every single thing we look at exists to solve a concrete, real problem you can picture. Oh — and I've been promising you an explanation of that mysterious thread_local trick since Day 1. Today you finally get it, and it's a lovely little puzzle. Let's finish this.",
+     "pauseAfter": false,
+     "id": "d3-seg01-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 62,
+     "durationSeconds": 59.24,
+     "startSeconds": 90.76
+    }
+   ],
+   "id": "d3-seg01",
+   "slideImage": "slides/day3/slide-01.png",
+   "startSeconds": 0.0,
+   "durationSeconds": 150.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 2,
+   "slideTitle": "Four hard problems",
+   "cueSeconds": 150,
+   "cues": [
+    "Click to the four-card slide. Take the four cards in turn."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the whole day on one slide — four hard problems, four cards. Let me introduce them, because if you hold these four problems in your head, everything today has a clear home.",
+     "pauseAfter": false,
+     "id": "d3-seg02-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 33,
+     "durationSeconds": 41.64,
+     "startSeconds": 150.0
+    },
+    {
+     "text": "Problem one: backpressure. What do you do when the network is too slow to accept your data as fast as you're producing it? You can't just freeze and wait — that would betray the whole event-loop philosophy. So we'll see how the client buffers the excess and sends it later.",
+     "pauseAfter": false,
+     "id": "d3-seg02-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 50,
+     "durationSeconds": 63.08,
+     "startSeconds": 191.64
+    },
+    {
+     "text": "Problem two: the heartbeat. A peer can silently vanish — its machine crashes, someone trips over a cable — and the connection will look perfectly fine, because no bytes arrive and none were expected. So how do you detect a dead peer? You ping it on a timer and demand a pong back.",
+     "pauseAfter": false,
+     "id": "d3-seg02-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 53,
+     "durationSeconds": 66.87,
+     "startSeconds": 254.72
+    },
+    {
+     "text": "Problem three: closing. How do you end a conversation cleanly, so that no message still in flight gets lost? There's a polite little handshake for that. And problem four, its opposite: force_close — the emergency kill switch, for when you need the connection gone right now and you don't care about being polite. That one has a genuinely cool trick involving a TCP reset. So — four problems. Let's take them one at a time, starting with backpressure.",
+     "pauseAfter": false,
+     "id": "d3-seg02-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 78,
+     "durationSeconds": 98.41,
+     "startSeconds": 321.59
+    }
+   ],
+   "id": "d3-seg02",
+   "slideImage": "slides/day3/slide-02.png",
+   "startSeconds": 150.0,
+   "durationSeconds": 270.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 3,
+   "slideTitle": "Section 2 — Backpressure",
+   "cueSeconds": 420,
+   "cues": [
+    "Click to the Section 2 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section two — backpressure. We got a glimpse of this yesterday, in write_raw, where I said the network might only accept part of our bytes. Today we finish that story and see who sends the rest.",
+     "pauseAfter": false,
+     "id": "d3-seg03-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 36,
+     "durationSeconds": 60.0,
+     "startSeconds": 420.0
+    }
+   ],
+   "id": "d3-seg03",
+   "slideImage": "slides/day3/slide-03.png",
+   "startSeconds": 420.0,
+   "durationSeconds": 60.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 4,
+   "slideTitle": "What happens when the socket can't take it all",
+   "cueSeconds": 480,
+   "cues": [
+    "Click to the backpressure diagram."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let me set up the problem properly. When you write data to a socket, you're really handing it to the operating system to send. But the OS has a limited buffer, and the network has a limited speed. So if you produce data faster than the network can carry it — imagine sending a huge burst of messages — at some point the socket says ‘I'm full, I can't take any more right now.’ That's backpressure: the receiver, or the network, pushing back on the sender.",
+     "pauseAfter": false,
+     "id": "d3-seg04-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 86,
+     "durationSeconds": 95.2,
+     "startSeconds": 480.0
+    },
+    {
+     "text": "Now here's the trap a beginner falls into: ‘okay, I'll just wait until the socket has room.’ But we can't! We're on a single event-loop thread. If we freeze here waiting to send, we freeze the entire program — every other connection, every timer, everything grinds to a halt. Freezing is forbidden. So what do we actually do? Look at the diagram — it's beautifully simple. We write as much as the socket will take right now. Whatever's left over, we don't wait for — we stash it in a buffer called out_buffer and move on. And then, later, when the socket has room again, the event loop taps us on the shoulder — through a callback called cb_writable — and that's when we send the rest.",
+     "pauseAfter": false,
+     "id": "d3-seg04-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-02"
+     },
+     "words": 127,
+     "durationSeconds": 140.59,
+     "startSeconds": 575.2
+    },
+    {
+     "text": "So the philosophy, in one line: never block the loop to send. Write what fits, buffer the rest, and let the event loop tell you when there's room for more. It's the same reactive, event-driven spirit as everything else in this client — even the act of sending obeys it. Let's read the callback that drains the buffer.",
+     "pauseAfter": false,
+     "id": "d3-seg04-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 58,
+     "durationSeconds": 64.21,
+     "startSeconds": 715.79
+    }
+   ],
+   "id": "d3-seg04",
+   "slideImage": "slides/day3/slide-04.png",
+   "startSeconds": 480.0,
+   "durationSeconds": 300.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 5,
+   "slideTitle": "cb_writable — drain the backlog",
+   "cueSeconds": 780,
+   "cues": [
+    "Click to the cb_writable code slide. Let them read; then point at the 'drained' branch, then the 'compact' branch."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's cb_writable — the callback uSockets runs when a previously-full socket has room again. Give it a read. [pause] It's the other half of yesterday's write_raw. Let me walk it through.",
+     "pauseAfter": false,
+     "id": "d3-seg05-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 31,
+     "durationSeconds": 27.3,
+     "startSeconds": 780.0
+    },
+    {
+     "text": "First, it works out how much data is still pending in our buffer — how much we stashed and haven't sent yet. If there's something pending, it tries to write it, and it advances a marker — that out_offset — by however many bytes actually went out this time. And now there are two possibilities, and the code checks both. Possibility one, the happy one: did everything drain? If the whole backlog went out, it clears the buffer, and then it fires an optional drain_cb — a little signal that says to your code, ‘hey, my send buffer is empty now, you're free to send more.’ And it also checks — if a close was waiting for this buffer to empty, now's the time to finish it, but hold that thought for the closing section.",
+     "pauseAfter": false,
+     "id": "d3-seg05-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-02"
+     },
+     "words": 135,
+     "durationSeconds": 118.87,
+     "startSeconds": 807.3
+    },
+    {
+     "text": "Possibility two: only some of it drained — the socket took a bit more but there's still a backlog. In that case we leave the rest for the next cb_writable. But there's a nice touch: if our marker has crept past the halfway point of the buffer, it compacts — it erases the already-sent bytes so the buffer can't just grow forever and eat memory. And — did you catch it? — this is that exact same ‘marker plus occasional cleanup’ trick we admired yesterday in the frame reader. Same idea, now for outgoing data. I told you it'd come back. When you notice a pattern used in two places, that's two things you now understand for the price of one.",
+     "pauseAfter": false,
+     "id": "d3-seg05-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 121,
+     "durationSeconds": 106.54,
+     "startSeconds": 926.16
+    },
+    {
+     "text": "One last friendly feature: there's a little function, getBufferedAmount, that just reports how many bytes are still waiting to go out. Why expose that? So that your code can watch it, and if the backlog is growing, you can choose to slow down your own sending. That's backpressure handled cooperatively, both sides being reasonable. Elegant.",
+     "pauseAfter": false,
+     "id": "d3-seg05-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 48.43,
+     "startSeconds": 1032.7
+    },
+    {
+     "text": "Let me make sure the shape of this is clear, because it's the whole event-driven philosophy in miniature. There are two functions involved, and they're two halves of one idea. Yesterday's write_raw is the ‘try to send, stash what doesn't fit’ half. Today's cb_writable is the ‘the socket has room again, send some more of what we stashed’ half. Neither of them ever waits. write_raw writes what it can and returns instantly. cb_writable only runs when the event loop tells it the socket is ready. Between them, they can push a huge backlog out over time, in little pieces, whenever the network allows — and the event-loop thread stays free the entire time to handle every other connection. That's the pattern: split ‘do it now’ from ‘do it when ready,’ and never block in between.",
+     "pauseAfter": false,
+     "id": "d3-seg05-p05",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-09"
+     },
+     "words": 135,
+     "durationSeconds": 118.87,
+     "startSeconds": 1081.13
+    }
+   ],
+   "id": "d3-seg05",
+   "slideImage": "slides/day3/slide-05.png",
+   "startSeconds": 780.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 6,
+   "slideTitle": "Section 3 — The heartbeat",
+   "cueSeconds": 1200,
+   "cues": [
+    "Click to the Section 3 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section three — the heartbeat. This one solves a genuinely spooky problem: how do you tell the difference between a connection that's quiet, and a connection that's dead? Because from the outside, they look identical.",
+     "pauseAfter": false,
+     "id": "d3-seg06-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 35,
+     "durationSeconds": 60.0,
+     "startSeconds": 1200.0
+    }
+   ],
+   "id": "d3-seg06",
+   "slideImage": "slides/day3/slide-06.png",
+   "startSeconds": 1200.0,
+   "durationSeconds": 60.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 7,
+   "slideTitle": "One outstanding ping at a time",
+   "cueSeconds": 1260,
+   "cues": [
+    "Click to the heartbeat state-machine diagram. Trace the cycle: IDLE → ping → await → back to IDLE, or → DEAD."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's the spooky problem, made concrete. Picture a connection where, right now, nobody's saying anything. Is that because there's simply nothing to say — a healthy, quiet connection? Or is it because the peer's machine crashed ten minutes ago and it's never going to say anything again? From where we sit, those two situations are indistinguishable. No bytes are arriving in either case. And the nasty part is you might not find out the connection's dead until you try to send something and it fails — by which point you've been holding a corpse for ten minutes.",
+     "pauseAfter": false,
+     "id": "d3-seg07-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 97,
+     "durationSeconds": 125.61,
+     "startSeconds": 1260.0
+    },
+    {
+     "text": "The defence is a heartbeat, and this diagram shows the exact state machine our client uses. It's a strict ‘one ping at a time’ design. Follow the cycle. We start in IDLE, with a timer set for the ping interval. When that timer fires, we send a PING and move to the AWAITING PONG state, and we set a shorter timer — the pong deadline. Now two things can happen. If a matching PONG comes back in time — great, the peer's alive — we go back to IDLE and reset the interval timer. But if that pong deadline fires first, while we're still waiting — that's our proof the peer is gone. We declare the connection dead and tear it down.",
+     "pauseAfter": false,
+     "id": "d3-seg07-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 122,
+     "durationSeconds": 157.99,
+     "startSeconds": 1385.61
+    },
+    {
+     "text": "So it's a little loop with one escape hatch: ping, wait, healthy-so-loop, or silence-so-die. And the ‘one outstanding ping at a time’ rule keeps it simple and honest — we never have a confusing pile of unanswered pings; there's always exactly zero or one in flight. Let's read the function that runs this whole machine, because it's remarkably compact.",
+     "pauseAfter": false,
+     "id": "d3-seg07-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 1
+     },
+     "words": 59,
+     "durationSeconds": 76.4,
+     "startSeconds": 1543.6
+    }
+   ],
+   "id": "d3-seg07",
+   "slideImage": "slides/day3/slide-07.png",
+   "startSeconds": 1260.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 8,
+   "slideTitle": "heartbeat_tick() — the whole state machine",
+   "cueSeconds": 1620,
+   "cues": [
+    "Click to the heartbeat_tick code slide. Point at the 'if awaiting_pong' block first."
+   ],
+   "paragraphs": [
+    {
+     "text": "This is heartbeat_tick — the function that runs every time the heartbeat timer fires. And here's what's lovely about it: this one short function is the entire state machine from the diagram. Take a moment. [pause] Let me show you how it encodes that whole cycle.",
+     "pauseAfter": false,
+     "id": "d3-seg08-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 46,
+     "durationSeconds": 40.08,
+     "startSeconds": 1620.0
+    },
+    {
+     "text": "When the timer fires, the function asks exactly one question, right at the top: ‘was I already waiting for a pong?’ Look at that first if. If the answer is yes — if awaiting_pong is already true — then the previous ping we sent was never answered within the deadline. That's our death signal. So we report an error — ‘pong timeout’ — and we call force_close to tear the connection down. The peer is gone; there's no point being polite.",
+     "pauseAfter": false,
+     "id": "d3-seg08-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-05"
+     },
+     "words": 81,
+     "durationSeconds": 70.58,
+     "startSeconds": 1660.08
+    },
+    {
+     "text": "But if the answer is no — we weren't waiting — then it's time to send a fresh ping. And look what it does: it builds a ping payload with a unique number in it — you can see the sequence counter ticking up — it sets awaiting_pong to true, it writes the ping frame out, and then it re-arms the timer, this time for the shorter pong-timeout. And that's the key insight: the same timer, the same function, alternates between two meanings. Sometimes when it fires it means ‘time to send another ping,’ and sometimes it means ‘the pong is overdue, the peer is dead.’ Which meaning applies depends entirely on that one awaiting_pong flag. One flag, one function, and the whole two-state cycle from the diagram falls out of it. That's really elegant engineering — no big switch statement, no complex state object, just one boolean and one question.",
+     "pauseAfter": false,
+     "id": "d3-seg08-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-16"
+     },
+     "words": 151,
+     "durationSeconds": 131.58,
+     "startSeconds": 1730.66
+    },
+    {
+     "text": "By the way, the client doesn't impose a heartbeat on you — you configure it before connecting, giving it the two intervals, and it kicks in when the handshake completes. And it's carefully stopped on every teardown path, so a timer never outlives the socket it belongs to. Small disciplines like that are why this code doesn't crash.",
+     "pauseAfter": false,
+     "id": "d3-seg08-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 58,
+     "durationSeconds": 50.54,
+     "startSeconds": 1862.24
+    },
+    {
+     "text": "There's a subtle payoff to the ‘one ping at a time’ design that I want to spell out, because it's easy to miss. Some heartbeat schemes fire off a ping on a fixed schedule regardless of whether the last one was answered — and then you have to track a whole pile of outstanding pings and figure out which are still valid. Ours refuses to do that. Because we only ever have zero or one ping in flight, the logic collapses to a single yes-or-no question each time the timer fires. Less state, fewer edge cases, less to get wrong. It's a great example of how choosing a simpler design up front pays you back with code that's easy to reason about. When you're building something like this yourself, that instinct — ‘how do I make this need fewer moving parts?’ — is worth a lot.",
+     "pauseAfter": false,
+     "id": "d3-seg08-p05",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 146,
+     "durationSeconds": 127.22,
+     "startSeconds": 1912.78
+    }
+   ],
+   "id": "d3-seg08",
+   "slideImage": "slides/day3/slide-08.png",
+   "startSeconds": 1620.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 9,
+   "slideTitle": "Catching the pong (in dispatch_frames)",
+   "cueSeconds": 2040,
+   "cues": [
+    "Click to the pong-dispatch code slide."
+   ],
+   "paragraphs": [
+    {
+     "text": "Now, where does the other half of the heartbeat live — the part that actually catches the pong? Remember from yesterday, I said the close and pong opcodes fed some Day 3 machinery in the frame reader? This is it. These are the control-frame branches of dispatch_frames that we skipped over.",
+     "pauseAfter": false,
+     "id": "d3-seg09-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 51,
+     "durationSeconds": 66.04,
+     "startSeconds": 2040.0
+    },
+    {
+     "text": "Two things happen here. First branch: what if the peer pings us? Then we're on the receiving end of the rule — we must answer with a pong, echoing back the exact same payload they sent. You can see that: on a PING, we immediately write a PONG. Simple courtesy, and required by the protocol.",
+     "pauseAfter": false,
+     "id": "d3-seg09-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 55,
+     "durationSeconds": 71.22,
+     "startSeconds": 2106.04
+    },
+    {
+     "text": "Second branch, the important one for our heartbeat: what happens when a PONG arrives? We check — is this actually our pong? And look at the condition carefully: it checks both that we were awaiting a pong, and that the payload matches the exact ping we sent. Only if both are true do we clear awaiting_pong and reset the timer back to the healthy interval. That connection is proven alive for another cycle.",
+     "pauseAfter": false,
+     "id": "d3-seg09-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 1
+     },
+     "words": 73,
+     "durationSeconds": 94.53,
+     "startSeconds": 2177.27
+    },
+    {
+     "text": "And that payload match is not paranoia — it's important, and here's why. If we just accepted any pong as proof of life, then a stale, leftover pong from some earlier moment could accidentally reset our death timer and make a half-dead connection look healthy. By stamping each ping with a unique number and only accepting the pong that carries that number, we close that gap. It's a small check — ‘is this payload the one I sent?’ — but it's the difference between a heartbeat you can trust and one you can't. Careful code, all the way down.",
+     "pauseAfter": false,
+     "id": "d3-seg09-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 2
+     },
+     "words": 99,
+     "durationSeconds": 128.2,
+     "startSeconds": 2271.8
+    }
+   ],
+   "id": "d3-seg09",
+   "slideImage": "slides/day3/slide-09.png",
+   "startSeconds": 2040.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 10,
+   "slideTitle": "Section 4 — The closing handshake",
+   "cueSeconds": 2400,
+   "cues": [
+    "Click to the Section 4 divider. Roughly halfway — good spot for a breath."
+   ],
+   "paragraphs": [
+    {
+     "text": "We're about halfway — take a breath. Section four: closing. It turns out that ending a WebSocket properly is more thoughtful than just hanging up the phone. Let's see why, and how.",
+     "pauseAfter": false,
+     "id": "d3-seg10-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 32,
+     "durationSeconds": 120.0,
+     "startSeconds": 2400.0
+    }
+   ],
+   "id": "d3-seg10",
+   "slideImage": "slides/day3/slide-10.png",
+   "startSeconds": 2400.0,
+   "durationSeconds": 120.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 11,
+   "slideTitle": "Both sides send a CLOSE frame",
+   "cueSeconds": 2520,
+   "cues": [
+    "Click to the close-handshake diagram. Walk through Case A on the left, then Case B on the right."
+   ],
+   "paragraphs": [
+    {
+     "text": "So why not just cut the connection when we're done? Because if we do, any message still in flight — bytes the peer sent that haven't arrived yet, or a message we were mid-way through — could just vanish. To end cleanly, both sides exchange a special CLOSE frame, agreeing ‘okay, we're done, no more messages.’ It's a little handshake, a mirror of the one that opened the connection.",
+     "pauseAfter": false,
+     "id": "d3-seg11-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 69,
+     "durationSeconds": 94.09,
+     "startSeconds": 2520.0
+    },
+    {
+     "text": "And either side can start it, so the diagram shows both cases. Case A, on the left: we decide to close. We send a CLOSE frame — but here's the subtle part — we keep the TCP connection open and wait for the peer to send its CLOSE back. Only once we've heard their acknowledgement do we actually shut the socket. We give them the chance to finish gracefully. Case B, on the right: the peer starts it. Their CLOSE arrives in our frame reader; we echo a CLOSE back to complete the handshake, tell our own code the connection is closing, and then wind down.",
+     "pauseAfter": false,
+     "id": "d3-seg11-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 106,
+     "durationSeconds": 144.55,
+     "startSeconds": 2614.09
+    },
+    {
+     "text": "And notice the safety net mentioned at the bottom: a four-second timeout guards against a peer that sends nothing back — we won't wait forever for a CLOSE that never comes. And if we still have buffered bytes to send when the close happens, we wait for those to drain first, so we don't lose them on the way out. That's backpressure and closing cooperating — remember that ‘if a close was waiting, finish it now’ line from cb_writable? This is where it pays off. Let's read the code.",
+     "pauseAfter": false,
+     "id": "d3-seg11-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 89,
+     "durationSeconds": 121.36,
+     "startSeconds": 2758.64
+    }
+   ],
+   "id": "d3-seg11",
+   "slideImage": "slides/day3/slide-11.png",
+   "startSeconds": 2520.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 12,
+   "slideTitle": "close() — we start it; keep TCP open",
+   "cueSeconds": 2880,
+   "cues": [
+    "Click to the close() code slide. Point at the early-return guard, then the timeout line."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's close, the function you call to start a graceful shutdown. Read it through. [pause] It's short, but every line is guarding against a specific situation.",
+     "pauseAfter": false,
+     "id": "d3-seg12-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 26,
+     "durationSeconds": 25.16,
+     "startSeconds": 2880.0
+    },
+    {
+     "text": "First, the top guard: if we've already closed, or already sent a close, do nothing — you can't close twice. Then a really important check: ‘if there's no socket yet, or the handshake isn't done.’ Think about why that matters — if we're still in the middle of connecting, there's no established WebSocket to send a proper CLOSE frame on. So in that case we can't do the polite handshake; we report an abnormal closure — that's the code 1006, which means ‘the connection dropped without a clean close’ — and we fall back to force_close, the hard teardown. We do the best we can given where we are.",
+     "pauseAfter": false,
+     "id": "d3-seg12-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 109,
+     "durationSeconds": 105.48,
+     "startSeconds": 2905.16
+    },
+    {
+     "text": "But in the normal case — we're connected and the handshake's done — watch the sequence. We stop the heartbeat, because we're closing and there's no point pinging anymore. We set the close_sent flag, which, remember, also makes future send calls refuse — you shouldn't send data after you've said goodbye. We write the CLOSE frame. And then that last line: we arm a four-second timeout. That's the guard from the diagram — we keep the connection open and give the peer four seconds to send its CLOSE back. If it does, lovely, clean shutdown. If it doesn't, the timeout fires and we stop waiting. Polite, but not naive.",
+     "pauseAfter": false,
+     "id": "d3-seg12-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 109,
+     "durationSeconds": 105.48,
+     "startSeconds": 3010.65
+    },
+    {
+     "text": "I want to pause on that ‘keep the connection open after sending CLOSE’ decision, because it's the opposite of what your instinct says. Your gut says: I want to close, so I should shut the socket now. But that would be rude and lossy — the peer might still have bytes on the way to us, or be mid-sentence, and slamming the socket shut would lose all of it. So instead we send our ‘goodbye,’ and then we wait — politely holding the door open — until they say goodbye back or the four seconds run out. It's a small thing, but it's the difference between hanging up mid-sentence and actually letting the other person finish. Good protocols, like good manners, are mostly about not cutting people off.",
+     "pauseAfter": false,
+     "id": "d3-seg12-p04",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 128,
+     "durationSeconds": 123.87,
+     "startSeconds": 3116.13
+    }
+   ],
+   "id": "d3-seg12",
+   "slideImage": "slides/day3/slide-12.png",
+   "startSeconds": 2880.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 13,
+   "slideTitle": "Two finishers, two idempotent guards",
+   "cueSeconds": 3240,
+   "cues": [
+    "Click to the finishers code slide. Point at notify_close, then finish_transport_close."
+   ],
+   "paragraphs": [
+    {
+     "text": "Now I want to show you two tiny functions side by side, because they teach a distinction that beginners constantly muddle — and getting it right is what keeps this whole client from crashing. Read them. [pause] They look similar, but they do completely different jobs.",
+     "pauseAfter": false,
+     "id": "d3-seg13-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 46,
+     "durationSeconds": 59.26,
+     "startSeconds": 3240.0
+    },
+    {
+     "text": "The first, notify_close, does one thing: it tells your code that the connection has closed — it fires your on_close callback. That's it. It's about notification. The second, finish_transport_close, does a totally different thing: it actually releases the operating-system socket — it genuinely shuts the pipe. That's about cleanup. Telling your code the connection closed, versus actually closing the pipe — those are two separate ideas, and this code keeps them firmly separate.",
+     "pauseAfter": false,
+     "id": "d3-seg13-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-10"
+     },
+     "words": 73,
+     "durationSeconds": 94.05,
+     "startSeconds": 3299.26
+    },
+    {
+     "text": "And now look at the first line of each function, because this is the pattern I really want you to take away. notify_close starts with ‘if already notified, return.’ finish_transport_close starts with ‘if already closed, return.’ Each one has a flag that guards it, so that no matter how many times it gets called, it only actually does its work once. This is called being idempotent — safe to call over and over, because extra calls do nothing.",
+     "pauseAfter": false,
+     "id": "d3-seg13-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-09"
+     },
+     "words": 78,
+     "durationSeconds": 100.49,
+     "startSeconds": 3393.31
+    },
+    {
+     "text": "Why does that matter so much? Because — think about it — a connection can end in a dozen different ways. We might close it. The peer might close it. The socket might error. A timeout might fire. And several of those paths might overlap and all try to finish the close. If ‘tell your code it closed’ ran five times, your on_close would fire five times and probably crash your app. But because each finisher is guarded by its own flag, all those overlapping paths are safe — the first one to arrive does the work, and the rest quietly do nothing. This ‘guard flag plus early return’ pattern is genuinely one of the most important ideas in the whole file for writing code that doesn't fall over.",
+     "pauseAfter": false,
+     "id": "d3-seg13-p04",
+     "visual": {
+      "type": "kinetic",
+      "emphasis": "This ‘guard flag plus early return’ pattern is genuinely one of the most important ideas in the whole file for writing code that doesn't…"
+     },
+     "words": 129,
+     "durationSeconds": 166.2,
+     "startSeconds": 3493.8
+    }
+   ],
+   "id": "d3-seg13",
+   "slideImage": "slides/day3/slide-13.png",
+   "startSeconds": 3240.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 14,
+   "slideTitle": "Section 5 — force_close()",
+   "cueSeconds": 3660,
+   "cues": [
+    "Click to the Section 5 divider."
+   ],
+   "paragraphs": [
+    {
+     "text": "Section five — the opposite of politeness. Sometimes you don't want a graceful handshake. Sometimes you need the connection gone this instant. That's force_close, and it has the coolest low-level trick in the whole file.",
+     "pauseAfter": false,
+     "id": "d3-seg14-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 35,
+     "durationSeconds": 60.0,
+     "startSeconds": 3660.0
+    }
+   ],
+   "id": "d3-seg14",
+   "slideImage": "slides/day3/slide-14.png",
+   "startSeconds": 3660.0,
+   "durationSeconds": 60.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 15,
+   "slideTitle": "SO_LINGER turns a graceful close into a reset",
+   "cueSeconds": 3720,
+   "cues": [
+    "Click to the force_close diagram. Contrast the green 'FIN' side with the red 'RST' side."
+   ],
+   "paragraphs": [
+    {
+     "text": "When is politeness the wrong choice? Three cases: when our heartbeat just proved the peer is dead — no point negotiating with a corpse. When the object is being destroyed and we just need to clean up. And when something's gone wrong mid-connect. In all of those, we want an immediate, no-waiting teardown. That's what force_close does, and this diagram shows the trick.",
+     "pauseAfter": false,
+     "id": "d3-seg15-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 63,
+     "durationSeconds": 96.51,
+     "startSeconds": 3720.0
+    },
+    {
+     "text": "Normally, when you close a TCP socket, the operating system does a graceful shutdown — it sends a special ‘FIN’ signal meaning ‘I'm done, politely,’ and it may even hang around for a few seconds letting any last queued bytes drain out. That's the green side. Lovely for normal closes — but sometimes we can't afford to wait, and we don't want those queued bytes to matter anymore.",
+     "pauseAfter": false,
+     "id": "d3-seg15-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "backpressure",
+      "step": 0
+     },
+     "words": 68,
+     "durationSeconds": 104.17,
+     "startSeconds": 3816.51
+    },
+    {
+     "text": "So force_close uses a socket option called SO_LINGER, set to a special value — on the slide, ‘one, zero,’ meaning ‘linger is on, with a timeout of zero seconds.’ And that flips the behaviour entirely. Instead of the polite FIN, the OS now sends a RST — a ‘reset’ — which means ‘this connection is over, right now, immediately, throw away anything still queued.’ It's the difference between saying ‘goodbye, take care’ and just slamming the phone down. Abrupt, instant, done. That's the red side. Let's read the actual code, because it reaches right down to the raw operating system to pull this off.",
+     "pauseAfter": false,
+     "id": "d3-seg15-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "close-handshake",
+      "step": 0
+     },
+     "words": 104,
+     "durationSeconds": 159.32,
+     "startSeconds": 3920.68
+    }
+   ],
+   "id": "d3-seg15",
+   "slideImage": "slides/day3/slide-15.png",
+   "startSeconds": 3720.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 16,
+   "slideTitle": "force_close() — abortive reset",
+   "cueSeconds": 4080,
+   "cues": [
+    "Click to the force_close code slide. Point at the linger struct and setsockopt line."
+   ],
+   "paragraphs": [
+    {
+     "text": "Here's force_close. Read it through. [pause] The star of the show is in the middle — those lines with linger and setsockopt.",
+     "pauseAfter": false,
+     "id": "d3-seg16-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 22,
+     "durationSeconds": 28.61,
+     "startSeconds": 4080.0
+    },
+    {
+     "text": "See the line that creates a linger structure with the values one and zero? That's exactly what the diagram showed — linger on, zero seconds. Then setsockopt — ‘set socket option’ — applies it. And notice what it's applying it to: it reaches past uSockets, right down to the raw operating-system file descriptor — the low-level handle for the socket — using us_socket_get_native_handle. This is us stepping outside the library for a moment to talk directly to the OS, because this reset behaviour is something we have to ask the operating system for specifically. Once that option is set, closing the socket sends the RST instead of the FIN. Instant, abortive teardown.",
+     "pauseAfter": false,
+     "id": "d3-seg16-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "packet-trace",
+      "step": 0
+     },
+     "words": 112,
+     "durationSeconds": 145.63,
+     "startSeconds": 4108.61
+    },
+    {
+     "text": "Everything else in this function is careful bookkeeping that makes force_close safe to call from anywhere, at any time, even more than once. Look at the very top — there's a guard that short-circuits if there's nothing left to tear down. It stops the heartbeat timer. It clears the outgoing buffer — we're deliberately abandoning those bytes. It closes the socket, and it frees the socket context, so there are no memory leaks. Nothing is left dangling.",
+     "pauseAfter": false,
+     "id": "d3-seg16-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 77,
+     "durationSeconds": 100.12,
+     "startSeconds": 4254.24
+    },
+    {
+     "text": "And here's the beautiful payoff, tying back to Day 1: this is the function the destructor calls. Remember RAII — cleanup tied to the object's lifetime? Because force_close is written to safely handle any state the client could be in, the destructor can just call it and trust that everything gets cleaned up correctly, no matter what was happening. You literally cannot leak a connection. That's not an accident — it's the reward for writing force_close this defensively. And notice the design: the client has both close and force_close, the polite way and the instant way, because both are genuinely needed. Knowing which to use when is part of understanding the client.",
+     "pauseAfter": false,
+     "id": "d3-seg16-p04",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-17"
+     },
+     "words": 112,
+     "durationSeconds": 145.63,
+     "startSeconds": 4354.37
+    }
+   ],
+   "id": "d3-seg16",
+   "slideImage": "slides/day3/slide-16.png",
+   "startSeconds": 4080.0,
+   "durationSeconds": 420.0
+  },
+  {
+   "kind": "section",
+   "slideNumber": 17,
+   "slideTitle": "Section 6 — The thread_local trick",
+   "cueSeconds": 4500,
+   "cues": [
+    "Click to the Section 6 divider. This is the finale you've been promising since Day 1 — bring some energy."
+   ],
+   "paragraphs": [
+    {
+     "text": "And now — section six — the moment I've been promising you since Day 1. The thread_local trick. This is a genuinely delightful little puzzle, the kind of thing that makes systems programming fun. Let's finally solve it.",
+     "pauseAfter": false,
+     "id": "d3-seg17-p01",
+     "visual": {
+      "type": "section"
+     },
+     "words": 38,
+     "durationSeconds": 60.0,
+     "startSeconds": 4500.0
+    }
+   ],
+   "id": "d3-seg17",
+   "slideImage": "slides/day3/slide-17.png",
+   "startSeconds": 4500.0,
+   "durationSeconds": 60.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 18,
+   "slideTitle": "Why tl_pending_ exists",
+   "cueSeconds": 4560,
+   "cues": [
+    "Click to the thread_local diagram. Walk down the timeline steps; emphasise the red 'sync window'."
+   ],
+   "paragraphs": [
+    {
+     "text": "Let me remind you of the setup from connect. The normal, expected sequence is this: we call the connect function, it returns a socket, and then — later, on some future turn of the event loop — uSockets calls our cb_open or, if it failed, cb_connect_err. And by that later time, we've long since stored our object pointer in the socket's memory, so every callback can find its way home. Easy. That's the normal case, and ninety-nine percent of the time that's exactly what happens.",
+     "pauseAfter": false,
+     "id": "d3-seg18-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 85,
+     "durationSeconds": 90.53,
+     "startSeconds": 4560.0
+    },
+    {
+     "text": "But — and here's the puzzle — there's an exception, and it's sneaky. When the server you're connecting to is on localhost — the same machine — the operating system can complete, or reject, that connection instantly. And when that happens, uSockets might call cb_open or cb_connect_err synchronously — meaning right in the middle of our connect call, before the very next line of our code has run. Look at the diagram — see that red ‘sync window’? In that window, the callback fires, but we haven't yet stored our object pointer in the socket, because the line that does that is after the connect call, and we never got there. So a naive callback would look for its owner, find nothing, and silently drop the connection on the floor. A real, nasty, hard-to-reproduce bug — it'd only show up on localhost, only sometimes.",
+     "pauseAfter": false,
+     "id": "d3-seg18-p02",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-13"
+     },
+     "words": 144,
+     "durationSeconds": 153.37,
+     "startSeconds": 4650.53
+    },
+    {
+     "text": "So what's the fix? It's on the diagram, and it's clever. Just before we dial, we set a special pointer — tl_pending — to point at our object. Just after, we clear it. And any callback that fires during that dangerous little window can fall back to tl_pending to find its object, even though the normal storage hasn't happened yet. We publish a fallback pointer, we make the risky call, and we un-publish it. The window is covered. And you saw that fallback at the very top of cb_open yesterday — ‘if tl_pending is set, use it as the owner.’ Now you know exactly what it was guarding against.",
+     "pauseAfter": false,
+     "id": "d3-seg18-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-13"
+     },
+     "words": 109,
+     "durationSeconds": 116.09,
+     "startSeconds": 4803.91
+    }
+   ],
+   "id": "d3-seg18",
+   "slideImage": "slides/day3/slide-18.png",
+   "startSeconds": 4560.0,
+   "durationSeconds": 360.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 19,
+   "slideTitle": "Why thread_local, specifically?",
+   "cueSeconds": 4920,
+   "cues": [
+    "Click to the 'why thread_local' bullets."
+   ],
+   "paragraphs": [
+    {
+     "text": "But here's the final piece of the puzzle — and it's the ‘why’ behind the name. Why is that fallback pointer marked thread_local? Why not just an ordinary, plain global variable? It would seem simpler.",
+     "pauseAfter": false,
+     "id": "d3-seg19-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 35,
+     "durationSeconds": 32.18,
+     "startSeconds": 4920.0
+    },
+    {
+     "text": "Here's why. Picture a busy program running several event loops, on several threads, all dialing their own connections at roughly the same time. Now imagine that fallback pointer were a single shared global. Thread A sets it to its object, and at the very same instant, thread B sets it to its object — and they clobber each other. Thread A's callback fires, looks at the global, and finds thread B's object. Chaos. A classic, brutal concurrency bug — the kind that only appears under load and is a nightmare to track down.",
+     "pauseAfter": false,
+     "id": "d3-seg19-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 93,
+     "durationSeconds": 85.52,
+     "startSeconds": 4952.18
+    },
+    {
+     "text": "Marking the variable thread_local — remember from Day 1, that means one private copy per thread — makes the whole problem simply evaporate. Each thread gets its own fallback pointer. Thread A can never see or overwrite thread B's, because they're literally different variables under the hood. And because the whole publish-call-unpublish dance happens entirely within one function, on one thread, from start to finish, per-thread storage is exactly the right scope. No locks, no coordination, no overhead — just a variable that quietly does the right thing on every thread at once. It's a beautiful, tiny, lock-free solution to a genuinely tricky problem. And that's the puzzle solved. If you go and read the comment in the source now — ‘bind this contextually for synchronous localhost connections’ — you'll understand it completely.",
+     "pauseAfter": false,
+     "id": "d3-seg19-p03",
+     "visual": {
+      "type": "doc",
+      "sectionId": "d3-doc-13"
+     },
+     "words": 133,
+     "durationSeconds": 122.3,
+     "startSeconds": 5037.7
+    }
+   ],
+   "id": "d3-seg19",
+   "slideImage": "slides/day3/slide-19.png",
+   "startSeconds": 4920.0,
+   "durationSeconds": 240.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 20,
+   "slideTitle": "The whole state machine, in flags",
+   "cueSeconds": 5160,
+   "cues": [
+    "Click to the state-flags bullets. Read a few, then deliver the punchline."
+   ],
+   "paragraphs": [
+    {
+     "text": "Before we close, I want to zoom all the way out, because there's a pattern that's been running quietly under everything these three days, and now you can see it whole. Look at this list — these are the boolean flags that live inside the client. ‘Is the handshake done.’ ‘Are we closed.’ ‘Have we sent a close.’ ‘Have we told the caller.’ ‘Is a close waiting for the buffer to drain.’ ‘Are we awaiting a pong.’",
+     "pauseAfter": false,
+     "id": "d3-seg20-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 77,
+     "durationSeconds": 49.86,
+     "startSeconds": 5160.0
+    },
+    {
+     "text": "Here's the big realization. Almost all of this client's correctness — all the tricky behaviour we studied — comes down to these little flags being set on one event and checked on another. send checks ‘have we started closing.’ The writable callback checks ‘is a close waiting to finish.’ The heartbeat checks ‘are we awaiting a pong.’ The finishers check ‘have we already done this.’ Set here, checked there, again and again.",
+     "pauseAfter": false,
+     "id": "d3-seg20-p02",
+     "visual": {
+      "type": "diagram",
+      "name": "heartbeat",
+      "step": 0
+     },
+     "words": 72,
+     "durationSeconds": 46.62,
+     "startSeconds": 5209.86
+    },
+    {
+     "text": "And that leads to the single most important structural insight of the whole course. There is no central controller in this client. No big master function running the show, no giant switch statement. Instead, you have a bunch of tiny event handlers — each one running for just a few microseconds, doing its little job, and handing off to the next — and they coordinate entirely through these shared flags. The flags are the brain. They are the state machine. Once you truly see that, the whole file stops looking like a pile of disconnected functions and starts looking like what it is: a set of small, cooperating reactions, held together by a handful of booleans. That's the shape of event-driven code, and now you can read it fluently.",
+     "pauseAfter": false,
+     "id": "d3-seg20-p03",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 129,
+     "durationSeconds": 83.53,
+     "startSeconds": 5256.47
+    }
+   ],
+   "id": "d3-seg20",
+   "slideImage": "slides/day3/slide-20.png",
+   "startSeconds": 5160.0,
+   "durationSeconds": 180.0
+  },
+  {
+   "kind": "slide",
+   "slideNumber": 21,
+   "slideTitle": "End of Part 1 — bridge into Part 2",
+   "cueSeconds": 5340,
+   "cues": [
+    "Click to the final takeaway slide. Warm, proud close. Slow down — then point ahead to Part 2."
+   ],
+   "paragraphs": [
+    {
+     "text": "So — let's close out Part 1 of the course. Just think about the journey you took. Three days ago, some of you looked at that file and saw an intimidating wall of symbols. And today, you understand backpressure and the buffer that drains it. You understand the heartbeat state machine that proves a peer is alive. You understand the graceful close and the abortive reset, and when to use each. And you cracked the thread_local puzzle. You did all of that starting from ‘what even is a socket.’",
+     "pauseAfter": false,
+     "id": "d3-seg21-p01",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 89,
+     "durationSeconds": 41.08,
+     "startSeconds": 5340.0
+    },
+    {
+     "text": "Here's the test I'd leave you with, and it's the real measure of understanding. Open that file, put your finger on any function — any one at all — and ask yourself two questions: what problem does this solve, and which flags does it read and write? If you can answer those two questions, you don't just recognize the code — you understand it. And I think, if you're honest with yourself, you can now do that for pretty much the whole file. That was the goal we set for Part 1, and you're there.",
+     "pauseAfter": false,
+     "id": "d3-seg21-p02",
+     "visual": {
+      "type": "slide"
+     },
+     "words": 95,
+     "durationSeconds": 43.85,
+     "startSeconds": 5381.08
+    },
+    {
+     "text": "Day 1 gave you the vocabulary — sockets, TCP, HTTP, the event loop. Day 2 gave you the core — frames, masking, the handshake, sending and receiving. And Day 3 gave you the robust edges that make it real. That's a complete, production-style async WebSocket client, read end to end, by people who three days ago had never seen one. That's genuinely something to be proud of.",
+     "pauseAfter": false,
+     "id": "d3-seg21-p03",
+     "visual": {
+      "type": "diagram",
+      "name": "event-loop",
+      "step": 0
+     },
+     "words": 67,
+     "durationSeconds": 30.92,
+     "startSeconds": 5424.92
+    },
+    {
+     "text": "But we're only halfway. Everything you've built so far is one connection — one outbound client. In Part 2, starting next session, we change altitude: we take this exact client and put it to work inside a real system, built on the bigger sibling library, uWebSockets. We'll stand up a server, wire our client behind it to form a Client-to-Bridge-to-Pod system with two independent connections, and then ask the harder questions — how termination propagates across both legs, how to read the actual packets on the wire, and how to keep the whole thing healthy under pressure in production. So take a moment to be proud of Part 1 — and then get ready, because Part 2 is where this becomes a system. Thank you all — it's been a pleasure. See you in Day 4.",
+     "pauseAfter": true,
+     "id": "d3-seg21-p04",
+     "visual": {
+      "type": "diagram",
+      "name": "http-exchange",
+      "step": 0
+     },
+     "words": 136,
+     "durationSeconds": 64.37,
+     "startSeconds": 5455.85
+    }
+   ],
+   "id": "d3-seg21",
+   "slideImage": "slides/day3/slide-21.png",
+   "startSeconds": 5340.0,
+   "durationSeconds": 182.22
+  }
+ ]
+}
